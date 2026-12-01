@@ -154,7 +154,7 @@ async function page(t, options = {}, browser = {}) {
   assert.equal(appearanceStyles.filter(node => node.checked).length, 1);
   assert.equal(appearance.querySelectorAll('[name="appearance-palette"]').length, 6);
   assert.equal(appearance.querySelectorAll('[name="appearance-background"]').length, 8);
-  dom.node('flying-die').animate = (frames, timing) => {
+  dom.node('flying-die-cube').animate = (frames, timing) => {
     const animation = { frames, timing, cancelled: false, cancel() { this.cancelled = true; } };
     animations.push(animation); return animation;
   };
@@ -196,12 +196,13 @@ test('dice animation stays quiet on recovery or reduced motion, and is cancelled
   const reduced = await page(t, {}, { reducedMotion: true }); reduced.ui.setConnection('online');
   reduced.ui.applyView(projected({ pending: false }), { baseline: true }); reduced.ui.applyView(projected());
   assert.equal(reduced.animations.length, 0); assert.equal(reduced.node('flying-die').getAttribute('aria-label'), '本次 6 点');
-  for (const stop of ['hidden', 'pagehide', 'offline', 'conceal', 'reduce', 'destroy']) {
+  for (const stop of ['hidden', 'pagehide', 'rotate', 'offline', 'conceal', 'reduce', 'destroy']) {
     const f = await page(t); f.ui.setConnection('online');
     f.ui.applyView(projected({ pending: false }), { baseline: true }); f.ui.applyView(projected());
     assert.equal(f.animations.length, 1);
     if (stop === 'hidden') { f.document.hidden = true; f.document.dispatchEvent(new Event('visibilitychange')); }
     if (stop === 'pagehide') f.window.dispatchEvent(new Event('pagehide'));
+    if (stop === 'rotate') f.window.dispatchEvent(new Event('resize'));
     if (stop === 'offline') f.ui.setConnection('offline');
     if (stop === 'conceal') f.ui.conceal();
     if (stop === 'reduce') { f.motion.matches = true; f.motion.dispatchEvent(new Event('change')); }
