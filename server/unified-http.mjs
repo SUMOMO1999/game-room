@@ -1,7 +1,6 @@
 import {supportsRoomVoice,roomVoicePages} from '../app/platform/room-voice-policy.mjs';
 import http from 'node:http';
 import { createNonameHttp } from './noname-http.mjs';
-import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { isIP } from 'node:net';
@@ -18,6 +17,7 @@ import { makeEntries, resolveEntry, bindEntry, entryPath } from './entry-context
 import { createIdentityCheckContext, bindIdentityCheckContext, unbindIdentityCheckContext } from './identity-check-context.mjs';
 import { prepareCurrentRoomOutput } from './room-output-fence.mjs';
 import { publicAssetPaths } from './public-assets.mjs';
+import { createPublicAssetResponse } from './public-asset-response.mjs';
 import { createWordbankHttp } from './content/wordbank-http.mjs';
 import { createCanvasHttp } from './games/draw-and-guess/canvas-http.mjs';
 import { WordbankError } from './content/draw-and-guess-wordbank.mjs';
@@ -94,13 +94,17 @@ export function createUnifiedServer(options) {
   // Startup recovery may fail temporarily; the committed room outbox remains retryable.
   const historyRecovery=Promise.resolve().then(()=>rooms.flushPendingRecords?.()).catch(()=>{});
   const security={...baseHeaders,...(settings.production?{'Strict-Transport-Security':'max-age=31536000'}:{})};
+  const sendAsset=createPublicAssetResponse(root,{immutableFiles:settings.production});
   const accountPublic={lastHandEnabled:runtime.gameRegistry.creationTypes().includes('last-hand'),nonameEnabled:!!options.nonameRuntime,voiceEnabled:!!voice,voiceKind:voice?.kind??null,mode:settings.mode,loginReady:sessions.loginReady,drawingEnabled,poker414Enabled,hyakkiEnabled,parksEnabled,reauthReady:settings.mode==='cognito',...(settings.mode==='cognito'?{reauthHref}:{})};
   const connections=new Set();const buckets=new Map();
   let queuedCanvasBytes=0;
   const maxQueuedCanvasBytes=2*1024*1024;
   function limit(key,maximum=240) {
     const now=Date.now(),old=buckets.get(key);const bucket=old && now-old.since<60000?old:{since:now,count:0};buckets.set(key,bucket);
-    if(++bucket.count>maximum) throw new RoomError(429,'RATE_LIMIT','操作太频繁，请稍后再试。');
+    if(++bucket.count>maximum) {
+      const retryAfter=Math.max(1,Math.ceil((bucket.since+60000-now)/1000));
+      throw Object.assign(new RoomError(429,'RATE_LIMIT','操作太频繁，请稍后再试。'),{retryAfter});
+    }
     if(buckets.size>2048) {for(const [id,item] of buckets) if(now-item.since>=60000) buckets.delete(id);if(buckets.size>2048) buckets.delete(buckets.keys().next().value);}
   }
   function reply(res,status,body,extra={}) {
@@ -120,8 +124,9 @@ export function createUnifiedServer(options) {
   const hyakkiEventRoute = runtime.hyakkiEvents ? createHyakkiEventHttp({ sessions, rooms, events: runtime.hyakkiEvents, limit, reply }) : null;
   const unsubscribeInvalidation=sessions.subscribeInvalidation(({sessionId,userKey,status})=>{preview.clearSession(sessionId);noname?.invalidate(sessionId);voice?.invalidateSession(sessionId);if(userKey) canvases?.invalidateActor(userKey);canvases?.invalidateAuthorization?.(sessionId);for(const connection of connections) if(connection.id===sessionId) connection.end(status);});
   const viewSignature=value=>{const {serverTime,...stable}=value || {};return JSON.stringify(stable);};
-  async function stream(webRequest,res,code,session,roomId,withPreview=false,setupContext=null,streamGameType=null) {
+  async function stream(webRequest,res,code,session,initialRoom,withPreview=false,setupContext=null) {
     if (res.destroyed || res.writableEnded) return;
+    const {roomId,gameType:streamGameType}=initialRoom;
     let alive=true,unsubscribe=null,unsubscribeChat=null,unsubscribePreview=null,unsubscribeCanvas=null,unsubscribeVoice=null,heartbeat=null,watchdog=null,queue=Promise.resolve(),canvasQueue=Promise.resolve(),queued=0,checking=false,pendingView=null,viewQueued=false,lastViewSignature=null,previewQueued=false,previewDirty=false,lastPreviewSignature=null;
     const cancellation = new AbortController();
     let canvasLease=null,canvasLeaseGeneration=0,legacyCanvas=false;
@@ -184,9 +189,9 @@ export function createUnifiedServer(options) {
       Promise.resolve(unsubscribe?.()).catch(()=>{});
       Promise.resolve(unsubscribeChat?.()).catch(()=>{});
       unsubscribePreview?.();
-      Promise.resolve(unsubscribeCanvas?.()).catch(()=>{});unsubscribeVoice?.();
-      // A null status is only transport backpressure: EOF uses the client's
-      // existing reconnect path. Identity failures still send 401/503 below.
+      Promise.resolve(unsubscribeCanvas?.()).catch(()=>{});unsubscribeVoice?.(status===null);
+      // EOF preserves the short voice lease for a transport reconnect.
+      // Room closure and identity failures still revoke the capability.
       if(status!==null && !res.destroyed && res.headersSent && !res.writableEnded) res.write(`event: closed\ndata: ${JSON.stringify({status,error:error || message({status})})}\n\n`);
       res.end();
     }};
@@ -313,9 +318,18 @@ export function createUnifiedServer(options) {
       if(viewQueued) return;
       viewQueued=true;enqueue('view',value);
     };
-    connections.add(connection);res.on('close',()=>connection.end());
+    connections.add(connection);res.on('close',()=>connection.end(null));
     res.writeHead(200,{...security,'Content-Type':'text/event-stream; charset=utf-8',Connection:'keep-alive','X-Accel-Buffering':'no'});res.flushHeaders();
     try {
+      if(voice && supportsRoomVoice(streamGameType)) {
+        try {
+          const authority=voiceAuthority(session,initialRoom,code);
+          unsubscribeVoice=voice.subscribe(authority,value=>send('voice',value),()=>connection.end(null));
+          if (voice.active(roomId,session.id)) voice.renew(authority);
+        } catch(error) {
+          if(error.status!==424) throw error;
+        }
+      }
       unsubscribe=await subscribe(() => rooms.subscribe(code,session.userKey,view=>{if(withPreview) preview.observe(view);send('view',view);},(error,status=404)=>connection.end(status,error)),value=>{unsubscribe=value;});
       if(!alive) {await unsubscribe();return;}
       if(chat) {
@@ -331,21 +345,17 @@ export function createUnifiedServer(options) {
           send('preview'); // Even an empty initial snapshot establishes a silent audio baseline.
         }
       }
-      if(canvases) {
-        const liveView=await prepare(() => rooms.getView(code,session.userKey));
-        if(liveView.gameType==='draw-and-guess') {
-          legacyCanvas=!sessions.usesBatchIdentity && typeof rooms.getGameContext==='function'
-            && typeof sessions.assertCurrent==='function' && typeof sessions.publicSession==='function'
-            && typeof sessions.store?.read==='function';
-          if(legacyCanvas) await refreshCanvasLease();
-          unsubscribeCanvas=await subscribe(() => canvases.watch(code,session.userKey,value=>send('canvas',value),(error,status=503)=>connection.end(status,error)),value=>{unsubscribeCanvas=value;});
-          if(!alive) {await unsubscribeCanvas();return;}
-        }
+      if(canvases && streamGameType==='draw-and-guess') {
+        legacyCanvas=!sessions.usesBatchIdentity && typeof rooms.getGameContext==='function'
+          && typeof sessions.assertCurrent==='function' && typeof sessions.publicSession==='function'
+          && typeof sessions.store?.read==='function';
+        if(legacyCanvas) await refreshCanvasLease();
+        unsubscribeCanvas=await subscribe(() => canvases.watch(code,session.userKey,value=>send('canvas',value),(error,status=503)=>connection.end(status,error)),value=>{unsubscribeCanvas=value;});
+        if(!alive) {await unsubscribeCanvas();return;}
       }
-      if(voice&&supportsRoomVoice(streamGameType)){const room=await prepare(()=>rooms.getGameContext(code,session.userKey,{includeView:false}));if(supportsRoomVoice(room.gameType))unsubscribeVoice=voice.subscribe(voiceAuthority(session,room,code),value=>send('voice',value),()=>connection.end(null));}
       setupContext?.assert();
       if(!alive || res.destroyed || res.writableEnded) {connection.end(null);return;}
-      heartbeat=setInterval(()=>{if(alive && !res.destroyed) res.write(': ping\n\n');},options.heartbeatMs || 20000);heartbeat.unref();
+      heartbeat=setInterval(()=>{if(alive && !res.destroyed) res.write(': ping\n\n');},options.heartbeatMs || 10000);heartbeat.unref();
       watchdog=setInterval(()=>{
         if(!alive || checking) return;checking=true;
         // This check cannot wait behind private event preparation or sending.
@@ -428,7 +438,7 @@ export function createUnifiedServer(options) {
           // A delayed old-cookie check must not erase a newer login Cookie.
           if(error.status===401) return reply(res,200,{...accountPublic,authenticated:false});throw error;
         }
-        const profile=await wait(() => rooms.ensureProfile(session.userKey)),recentRooms=await wait(() => rooms.recentRooms(session.userKey));
+        const [profile,recentRooms]=await wait(() => Promise.all([rooms.ensureProfile(session.userKey),rooms.recentRooms(session.userKey)]));
         const after=await sessions.authorize(webRequest,{touch:false});await fence(after);
         return reply(res,200,{...accountPublic,loginReady:true,authenticated:true,userKey:session.userKey,csrf:session.csrf,expiresAt:session.expiresAt,idleUntil:session.idleUntil,profile:{nickname:profile.nickname},recentRooms});
       }
@@ -476,10 +486,11 @@ export function createUnifiedServer(options) {
         }
         const session=await sessions.authorize(webRequest,{fresh:write});limit(`user:${session.userKey}`,120);if(write) sessions.checkWrite(webRequest,session);
         if(endpoint==='events') {
-          const initialView=await wait(() => rooms.getView(code,session.userKey));
+          const initialRoom=await wait(() => rooms.getGameContext
+            ? rooms.getGameContext(code,session.userKey,{includeView:false}) : rooms.getView(code,session.userKey));
           // A stream owns new per-event contexts after this initial request.
           // Its handshake context must not be reused for the connection lifetime.
-          return await stream(webRequest,res,code,session,initialView.roomId,url.searchParams.get('preview')==='1',identityContext,initialView.gameType);
+          return await stream(webRequest,res,code,session,initialRoom,url.searchParams.get('preview')==='1',identityContext);
         }
         if(endpoint==='preview') {
           const initialView=await wait(() => rooms.getView(code,session.userKey));
@@ -540,7 +551,7 @@ export function createUnifiedServer(options) {
       if(url.pathname.startsWith('/api/')) return reply(res,404,{error:'接口不存在。'});
       if(!['GET','HEAD'].includes(req.method)) return reply(res,405,{error:'请求方法不支持。'},{Allow:'GET, HEAD'});
       const filename=url.pathname==='/'?'index.html':url.pathname==='/words'?'words.html':url.pathname.slice(1);if(!files.has(filename)) return reply(res,404,{error:'页面不存在。'});
-      const body=await readFile(path.join(root,filename));
+
       let pageSecurity=voice&&roomVoicePages.includes(filename)?{...security,'Content-Security-Policy':security['Content-Security-Policy'].replace("connect-src 'self';","connect-src 'self' "+entry.origin.replace(/^http/,'ws')+entryPath(entry,'/voice/')+';')}:security;
       if(filename==='games/last-hand/index.html') {
         pageSecurity={...pageSecurity,'Content-Security-Policy':pageSecurity['Content-Security-Policy'].replace("img-src 'self' data:;", "img-src 'self' data: blob:;"),'Permissions-Policy':'microphone=(self), camera=()'};
@@ -554,7 +565,7 @@ export function createUnifiedServer(options) {
       const pinnedMerchantAsset = /^games\/hyakki-trading\/table\/engine\/(?:[A-Z0-9]{8}\.mjs|images\/[A-Z0-9]{8}\.(?:png|jpg|gif|svg|webp))$/.test(filename);
       const headers = {...pageSecurity, 'Content-Type':mime[path.extname(filename)]};
       if (pinnedMerchantAsset) headers['Cache-Control'] = 'private, max-age=31536000, immutable';
-      res.writeHead(200,headers);res.end(req.method==='HEAD'?undefined:body);
+      return await sendAsset(req,res,filename,headers);
     } catch(error) {
       const known=error instanceof RoomError || error instanceof IdentityFailure || error instanceof WordbankError;
       reply(res,known?error.status:503,{error:known?(error instanceof WordbankError?error.message:message(error)):'服务暂时无法完成操作。',code:known?error.code:'SERVICE_UNAVAILABLE',
@@ -595,7 +606,9 @@ export function createUnifiedServer(options) {
   server.requestTimeout=10000;server.headersTimeout=10000;server.keepAliveTimeout=5000;
   server.shutdown=async()=>{
     noname?.close();voiceProxy?.close();
-    for(const connection of [...connections]) connection.end(503);server.closeIdleConnections();
+    // Service rotation ends the transport. Only actual authority failures
+    // should send a private-session invalidation to the browser.
+    for(const connection of [...connections]) connection.end(null);server.closeIdleConnections();
     try {await new Promise((resolve,reject)=>server.close(error=>error && error.code!=='ERR_SERVER_NOT_RUNNING'?reject(error):resolve()));}
     finally {await cleanup();}
   };

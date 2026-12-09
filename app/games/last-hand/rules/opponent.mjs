@@ -1,7 +1,15 @@
+import { canMatchNeighbor, familyOf, helpsFormHand, routePoolVersion } from './route-items.mjs';
 import { items } from './catalog.mjs';
 import { bestSelection } from './poker.mjs';
-import { remaining } from './effects.mjs';
+import { usesHandcraft } from './handcraft.mjs';
+import { possibleEdits, editedHand } from './workshop.mjs';
+import { canPayTactic } from './survival-skills.mjs';
+import { meetsToll } from './auction-pressure.mjs';
+import { trickTarget } from './auction-tricks.mjs';
+import { marketAllowed } from './market-skills.mjs';
+import { canCarry,remaining } from './effects.mjs';
 import { battleRelics } from './table.mjs';
+import { planRewards } from './build-rewards.mjs';
 
 // The opponent receives exactly the public table and its own seat's private view.
 function variation(v, salt = '') {
@@ -13,7 +21,9 @@ function variation(v, salt = '') {
   return (h >>> 0) / 4294967296;
 }
 function potential(hand, p, card) {
-  const e = bestSelection([...hand, card], p.relics, false, null, p.scoringVersion || 1).points;
+  const trial = [...hand, card];
+  const seat = usesHandcraft(p.scoringVersion) ? { ...p, hand: trial } : null;
+  const e = bestSelection(trial, p.relics, false, null, p.scoringVersion || 1, false, seat).points;
   const near = hand.filter((c) => Math.abs(c.rank - card.rank) <= 2 && c.rank !== card.rank).length;
   const suited = hand.filter((c) => c.suit === card.suit).length;
   return e + near * 6 + suited * suited * 3 + card.rank * 0.9;
@@ -23,19 +33,45 @@ function forBuild(v, p) {
   const active = battleRelics(p);
   let bestBefore;
   const score = (hand, effects) =>
-    bestSelection(hand, effects, p.vow, p.guard, v.scoringVersion || 1, v.scoreOnly);
+    bestSelection(hand, effects, p.vow, p.guard, v.scoringVersion || 1,v.scoreOnly,{...p,hand});
   const current = () => (bestBefore ??= score(p.hand, active));
   const cards = p.hand,
-    low = [...cards].sort((a, b) => a.rank - b.rank)[0],
-    fav = [...cards].sort((a, b) => b.rank - a.rank)[0];
+    targets = p.waxed?.length ? cards.filter(c=>!p.waxed.includes(c.id)) : cards,
+    low = [...targets].sort((a, b) => a.rank - b.rank)[0],
+    fav = [...targets].sort((a, b) => b.rank - a.rank)[0];
   for (const itemId of new Set([...p.relics, ...p.tools])) {
     if (remaining(p, itemId) <= 0) continue;
     const item = items[itemId],
       id = item.effect || itemId;
     const aim = (card, extra = {}) =>
       choices.push({ type: 'effect', item: itemId, card: card?.id, ...extra });
+    if (item.workshop) {
+      let best=current().points, move=null;
+      for (const a of targets) for(const b of (item.workshop.count===1?[null]:targets)) {
+        const patches=possibleEdits(item,cards,a,b);
+        if(!Array.isArray(patches)) continue;
+        const changed=editedHand(item,cards,a,b,patches,'preview-copy');
+        const value=score(changed,active).points;
+        if(value>best) {best=value;move={type:'effect',item:itemId,card:a.id,...(b?{second:b.id}:{})};}
+      }
+      if(move) choices.push(move);
+      continue;
+    }
+    if (item.carry && p.carryAllowed) {
+      const keep=targets.filter(c=>canCarry(c) && !current().ids.includes(c.id)).sort((a,b)=>b.rank-a.rank)[0];
+      if(keep) aim(keep);
+    }
+    if(item.tactic==='active' && canPayTactic(item.key,p)) aim();
     if (item.duration === 'battle') {
-      if ((id === 'life' || id === 'barrier') && p.hp <= 2) aim();
+      if(item.tactic && !v.scoreOnly) {
+        aim();
+        continue;
+      }
+      if (item.build?.timing==='receipt') {
+        const planned=current(), selected=new Set(planned.ids);
+        const main=cards.filter(card=>selected.has(card.id)), backup=cards.filter(card=>!selected.has(card.id));
+        if(planRewards(p,[...active,id],planned,main,backup).some(award=>award.id===id)) aim();
+      } else if ((id === 'life' || id === 'barrier') && p.hp <= 2) aim();
       else if (['fist', 'pick', 'glass'].includes(id)) {
         if (current().type >= 3 && (id !== 'glass' || p.hp > 1)) aim();
       } else if (score(cards, [...active, id]).points > current().points) aim();
@@ -56,19 +92,29 @@ function forBuild(v, p) {
       (!p.used.recycle || p.hand.length < 8)
     ) {
       const planned = current(),
-        unhelpful = cards
+        unhelpful = targets
           .filter((c) => !planned.counted.includes(c.id) && c.id !== p.guard)
           .sort((a, b) => a.rank - b.rank);
       if (planned.type < 4 && unhelpful.length) aim(unhelpful[0]);
     }
-    if (id === 'duplicate' && p.hand.length < 12) aim(fav);
-    if (id === 'makeAce' && (v.scoringVersion >= 2 ? p.hand.length < 12 : low.rank !== 14))
+    if (id === 'duplicate' && fav && p.hand.length < 12) {
+      let target = fav;
+      if (v.itemPoolVersion >= routePoolVersion) {
+        let highest = -1;
+        for (const card of [fav, ...targets.filter(c => c !== fav)]) {
+          const possible = score([...cards, {...card, id:'preview-copy', copy:true}], active).points;
+          if (possible > highest) { highest = possible; target = card; }
+        }
+      }
+      aim(target);
+    }
+    if (id === 'makeAce' && low && (v.scoringVersion >= 2 ? p.hand.length < 12 : low.rank !== 14))
       aim(low);
     if (id === 'lastStand' && p.hp === 1 && !p.guard) aim();
     if (id === 'echo' && !p.echo) aim();
     if (id === 'guardPin' && !p.vow && !p.guard) {
       const chosen = current().ids;
-      const left = cards.find((c) => c.rank >= 8 && !chosen.includes(c.id));
+      const left = targets.find((c) => c.rank >= 8 && !chosen.includes(c.id));
       if (left) aim(left);
     }
     if (
@@ -78,6 +124,7 @@ function forBuild(v, p) {
         'hunter',
         'mask',
         'tweak',
+        'route-sets-match',
         'chameleon',
         'red',
         'black',
@@ -89,7 +136,7 @@ function forBuild(v, p) {
       const base = current().points;
       let bestMove = null,
         points = base;
-      for (const a of cards) {
+      for (const a of targets) {
         let options = [];
         if (['morph', 'mask', 'walker', 'hunter', 'tweak'].includes(id)) {
           if (id === 'tweak') options = [a.rank - 1, a.rank + 1].filter((n) => n >= 2 && n <= 14);
@@ -101,6 +148,9 @@ function forBuild(v, p) {
           else if (id === 'hunter' && [11, 12, 13].includes(a.rank))
             options = [2, 3, 4, 5, 6, 7, 8, 9, 10];
           options = options.map((rank) => ({ rank }));
+        } else if (id === 'route-sets-match') {
+          options = targets.filter(other => canMatchNeighbor(a, other))
+            .map(other => ({ second: other.id }));
         } else if (['red', 'black', 'shifter'].includes(id))
           options = (
             id === 'shifter' ? ['s', 'h', 'c', 'd'] : id === 'red' ? ['h', 'd'] : ['s', 'c']
@@ -108,7 +158,7 @@ function forBuild(v, p) {
             .filter((s) => s !== a.suit)
             .map((suit) => ({ suit }));
         else
-          options = cards
+          options = targets
             .filter(
               (b) =>
                 b.id !== a.id &&
@@ -121,11 +171,12 @@ function forBuild(v, p) {
             .map((b) => ({ second: b.id }));
         for (const edit of options) {
           const other = cards.find((c) => c.id === edit.second);
+          const nextRank = id === 'route-sets-match' ? other.rank : id === 'needle' ? a.rank + 1 : a.rank;
           const changed = cards.map((c) =>
             c === a
               ? {
                   ...c,
-                  rank: edit.rank ?? (id === 'needle' ? a.rank + 1 : a.rank),
+                  rank: edit.rank ?? nextRank,
                   suit: edit.suit ?? (id === 'ruler' || id === 'chameleon' ? other.suit : a.suit),
                 }
               : c === other && id === 'needle'
@@ -147,7 +198,7 @@ function forBuild(v, p) {
   return choices[0] || { type: 'submit', ids: current().ids };
 }
 import { botEvent } from './interactions.mjs';
-export function opponent(v, { timeout = false } = {}) {
+function chooseMove(v, { timeout = false } = {}) {
   const p = v.own,
     self = v.players.find((x) => x.id === v.self),
     rand = variation(v);
@@ -173,15 +224,28 @@ export function opponent(v, { timeout = false } = {}) {
         : self.style === '构筑'
           ? ['trinity', 'duplicate', 'recycle2', 'makeAce', 'chameleon', 'needle']
           : ['life', 'bucket', 'charm', 'fist', 'guardPin', 'heal'];
+    const routes = v.itemPoolVersion >= routePoolVersion;
+    const family = item => routes ? familyOf(item) : item.build?.family;
+    const routeHolding = Object.create(null);
+    for (const id of p.relics) {
+      const held = family(items[id]);
+      if (held) routeHolding[held] = (routeHolding[held] || 0) + 1;
+    }
+    const affinities = self.style==='构筑' ? ['run','flush','sets'] :
+      self.style==='争牌' ? ['bids','cards'] : ['guard','recover','counter','rally'];
     const sorted = options
       .map((id) => ({
         id,
-        v: items[id].tier * 0.18 + variation(v, id) + (lean.includes(id) ? 0.85 : 0),
+        v: items[id].tier * 0.18 + variation(v, id) + (lean.includes(id) ? 0.85 : 0) +
+          (affinities.includes(family(items[id])) ? .34 : 0) +
+          (routes && p.relics.length === 0 && helpsFormHand(items[id]) ? .4 : 0) +
+          Math.min(.36,.12*(routeHolding[family(items[id])]||0)),
       }))
       .sort((a, b) => b.v - a.v);
     return { type: 'pick', item: sorted[0]?.id ?? null };
   }
   if (v.phase === 'auction') {
+    if (p.scoreLien && !p.scoreLien.cleared && p.scoreLien.batch===v.batch-1 && rand<.72) return {type:'seal',kind:'pass'};
     const lots = v.market
       .map((c) => ({ c, score: potential(p.hand, p, c) + variation(v, c.id) * 16 }))
       .sort((a, b) => b.score - a.score);
@@ -208,11 +272,20 @@ export function opponent(v, { timeout = false } = {}) {
         ),
       ),
     );
+    let targetCard=card, price=silver;
+    if (!meetsToll(v.pressure,card,v.self,silver,gold)) {
+      if (total>=3) price=3;
+      else {
+        const other=lots.find(lot=>meetsToll(v.pressure,lot.c.id,v.self,silver,gold));
+        if (!other) return {type:'seal',kind:'pass'};
+        targetCard=other.c.id;
+      }
+    }
     return {
       type: 'seal',
       kind: 'bid',
-      card,
-      silver,
+      card:targetCard,
+      silver:price,
       gold,
       item:
         gold && p.tools.includes('insure')
@@ -230,7 +303,7 @@ export function opponent(v, { timeout = false } = {}) {
     return timeout
       ? {
           type: 'submit',
-          ids: bestSelection(p.hand, battleRelics(p), p.vow, p.guard, v.scoringVersion || 1, v.scoreOnly).ids,
+          ids: bestSelection(p.hand, battleRelics(p), p.vow, p.guard, v.scoringVersion || 1,v.scoreOnly,p).ids,
         }
       : forBuild(v, p);
   if (v.phase === 'attack') {
@@ -244,4 +317,28 @@ export function opponent(v, { timeout = false } = {}) {
     return { type: 'attack', target: t[0].id };
   }
   throw new Error('当前阶段无需电脑操作');
+}
+export function opponent(v,options) {
+  const move=chooseMove(v,options),p=v.own;
+  if (move.type!=='seal' || move.item || v.itemPoolVersion<6) return move;
+  for(const id of [...p.relics,...p.tools]) {
+    const item=items[id];
+    if(!item.marketAction || remaining(p,id)<=0 || item.marketAction!==move.kind) continue;
+    if (item.pressure && v.batch>=4) continue;
+    const draft={...move,silver:move.silver||0,gold:move.gold||0};
+    if (item.trick) {
+      const targets=v.players.filter(t=>trickTarget(item.key,p,t,v.scoreOnly,v.batch));
+      if (!targets.length) continue;
+      draft.target=targets.sort((a,b)=>b.score-a.score)[0].id;
+      if (item.key==='blindSwap') {
+        const keep=bestSelection(p.hand,battleRelics(p),p.vow,p.guard,v.scoringVersion,v.scoreOnly,p).counted;
+        draft.offer=[...p.hand].sort((a,b)=>Number(keep.includes(a.id))-Number(keep.includes(b.id)) || a.rank-b.rank)[0].id;
+      }
+    }
+    if(item.key==='suitFan') draft.card=v.market.find(c=>p.hand.some(x=>x.suit===c.suit))?.id || v.market[0].id;
+    if(item.key==='backupBid') draft.fallback=v.market.find(c=>c.id!==move.card)?.id;
+    if(item.key==='silversmith' && p.silver+p.bank>=8) {draft.silver=8;draft.gold=0;}
+    if(marketAllowed(item.key,draft.kind,p,v.market,draft)) return {...draft,item:id};
+  }
+  return move;
 }

@@ -1,6 +1,8 @@
 import { active, battleRelics, attackBonus, person, phase, note, demand, alive, chapterIndex, battlesPerChapter } from './table.mjs';
+import {canCarry,carryAvailable} from './effects.mjs';
 import { evaluate, blockValue, compareKey } from './poker.mjs';
-import { damagePenalty } from './catalog.mjs';
+import { damagePenalty, usesBuildRules, battleToolFor } from './catalog.mjs';
+import { planRewards, payBuildRewards, coinAward } from './build-rewards.mjs';
 export function submit(g, p, m) {
   const ids = m.ids;
   demand(
@@ -26,7 +28,18 @@ export function reveal(g, now) {
     .map((p) => {
       const main = p.hand.filter((c) => p.choice.includes(c.id)),
         backup = p.hand.filter((c) => !p.choice.includes(c.id));
-      const e = evaluate(main, battleRelics(p), p.vow, g.scoringVersion || 1);
+      const effects = battleRelics(p);
+      if (p.carryMark && carryAvailable(g,p) && backup.some(c=>c.id===p.carryMark && canCarry(c))) {
+        p.carryNext=p.carryMark;
+        p.carryChapter=chapterIndex(g);
+      }
+      const e = evaluate(main, effects, p.vow, g.scoringVersion || 1,p,true);
+      const planAwards = usesBuildRules(g.scoringVersion) ? planRewards(p,effects,e,main,backup) : [];
+      if (planAwards.length) {
+        payBuildRewards(p,planAwards);
+        const names={silver:'银',heal:'血',shield:'盾',attack:'攻'};
+        for (const award of planAwards) note(g,p.name+' · '+award.name+' +'+award.amount+names[award.reward]);
+      }
       p.score += e.points;
       p.best = Math.max(p.best, e.points);
       p.flags['hand' + e.type] = true;
@@ -38,7 +51,9 @@ export function reveal(g, now) {
         boosts: [...(p.boosts || [])],
         adrenaline: !!p.adrenaline,
         ...e,
-        block: blockValue(backup, p.guard, p.vow),
+        block: blockValue(backup, p.guard, p.vow, effects),
+        ...(planAwards.length ? {planAwards} : {}),
+        ...(g.itemPoolVersion>=6 ? {previousTotal:p.score-e.points,total:p.score} : {}),
         seasonBonus: p.ledger,
         rankTie: rankTie(p),
       };
@@ -69,6 +84,8 @@ export function reveal(g, now) {
         : i + 1;
   });
   g.showdown = result;
+  if (g.interactionPointsVersion === 2)
+    g.handPointsTotal += result.reduce((sum, row) => sum + row.points, 0);
   g.attacker = g.scoreOnly ? null : result[0].id;
   g.protected = !g.scoreOnly && result.length > 2 ? result[1].id : null;
   const winner = person(g, result[0].id);
@@ -131,35 +148,60 @@ export function attack(g, p, id, now) {
   const target = person(g, id),
     r = g.showdown.find((x) => x.id === p.id),
     def = g.showdown.find((x) => x.id === id);
-  const offense = battleRelics(p);
+  const offense = battleRelics(p), defense=battleRelics(target);
+  const triggers=[];
+  const apply=(id,eligible,condition=true)=>{
+    if (!eligible.includes('guild-'+id) || !condition) return false;
+    triggers.push('guild-'+id);return true;
+  };
+  const record=(seat,id)=>{
+    if(g.itemPoolVersion>=6) {
+      const source=seat.boosts?.includes(id) && !seat.relics.includes(id) ? battleToolFor(id)?.id || id : id;
+      if(!triggers.includes(source)) triggers.push(source);
+    }
+  };
+  const shieldAtStart=target.eventShield || 0;
   const attackBuff = attackBonus(p),
     vuln = Number(battleRelics(target).includes('glass'));
-  const raw = r.damage + attackBuff + vuln,
-    handBlock = battleRelics(target).includes('barrier')
-      ? raw
-      : Math.min(raw, def.block.pair + def.block.pin);
-  const eventBlocked = absorbShield(target, raw - handBlock), blocked = handBlock + eventBlocked;
-  const actual = raw - blocked,
-    old = target.hp,
+  const raw=r.damage+attackBuff+vuln;
+  let defenseValue=def.block.pair+def.block.pin;
+  if (apply('lowWall',defense,def.block.lowWall>0 && !defense.includes('barrier'))) defenseValue++;
+  if (apply('puncture',offense,[2,3].includes(r.type) && defenseValue>0 && !defense.includes('barrier'))) defenseValue--;
+  if (apply('shieldCrack',offense,shieldAtStart>0)) target.eventShield--;
+  const handBlock=defense.includes('barrier') ? raw : Math.min(raw,defenseValue);
+  const eventBlocked=absorbShield(target,raw-handBlock);
+  const actual=raw-handBlock-eventBlocked;
+  if (offense.includes('fist')) record(p,'fist');
+  if (offense.includes('glass')) record(p,'glass');
+  if (p.adrenaline) record(p,'adrenaline');
+  if (vuln) record(target,'glass');
+  if (defense.includes('barrier')) record(target,'barrier');
+  if (def.block.pin && defenseValue && !defense.includes('barrier')) record(target,'guardPin');
+  if (defense.includes('life') && actual>=target.hp) record(target,'life');
+  const blocked=raw-actual, old=target.hp,
     loss = Math.min(target.score, actual * damagePenalty(g.scoringVersion || 1));
   if (p.eventAttack) p.eventAttack = 0;
   p.adrenaline = false;
   target.score -= loss;
   const result = takeHit(g, target, actual);
+  if (apply('riposte',defense,actual===0 && (target.eventAttack||0)<2)) target.eventAttack=(target.eventAttack||0)+1;
+  if (apply('bounty',offense,actual>0 && old>=p.hp+3 && p.hp<p.maxHp)) p.hp++;
   if (actual > 0) p.flags.slap = true;
   if (def.block.pin && old <= raw - def.block.pair && target.hp > 0 && !result)
     target.shieldSaved = true;
   let coins = 0;
   if (actual > 0 && offense.includes('pick')) {
     coins = Math.min(target.silver, old <= actual ? 5 : 3);
+    if(coins) record(p,'pick');
     p.silver += coins;
     target.silver -= coins;
   }
-  if (actual === 0 && p.echo) p.silver += 2;
+  if (actual === 0 && p.echo) {p.silver += 2;record(p,'echo');}
   g.hit = {
     actor: p.id,
     target: id,
     base: r.damage,
+    ...(triggers.length ? {triggers} : {}),
     attackBuff,
     vuln,
     blocked,
@@ -193,8 +235,7 @@ export function attrition(g) {
       note(g, p.name + ' 的临时护盾挡住了决胜伤害');
       continue;
     }
-    const absorbed = absorbShield(p, value);
-    const actual = value - absorbed;
+    const absorbed=absorbShield(p,value), actual=value-absorbed;
     const result = takeHit(g, p, actual);
     note(g, '决胜消耗 · ' + p.name + ' −' + actual + ' 生命' + (absorbed ? ' · 互动盾挡 ' + absorbed : '') + (result ? ' · ' + result : ''));
   }
@@ -218,7 +259,16 @@ function standingsFor(g, timed) {
   });
 }
 export function finish(g, now, timed = false) {
+  if (g.scoreOnly && usesBuildRules(g.scoringVersion) && !g.coinAwards) {
+    g.coinAwards = Object.fromEntries(g.players.map(p=>{
+      const award = coinAward(p.silver, p.gold, g.handPointsTotal, g.players.length, g.scoringVersion);
+      p.score += award.points;
+      return [p.id,award];
+    }));
+  }
   const standings = standingsFor(g, timed);
+  if (g.coinAwards)
+    for (const row of standings) row.coinAward = g.coinAwards[row.id];
   delete g.battleEndHp;
   const winnerIds = standings.filter((row) => row.rank === 1).map((row) => row.id);
   const lastRank = standings.at(-1).rank;

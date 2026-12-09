@@ -1,9 +1,13 @@
 import { defaults, settings } from './rules/match.mjs';
-import { items, cast, itemDescription } from './rules/catalog.mjs';
+import { items, cast, itemDescription, battleToolFor, activeAims } from './rules/catalog.mjs';
+import { itemExample } from './item-examples.mjs';
+import { itemHint } from './display-copy.mjs';
+import { pressureRule } from './rules/auction-pressure.mjs';
+import { trickTarget } from './rules/auction-tricks.mjs';
 import { bestSelection } from './rules/poker.mjs';
 import { battleRelics, battlesPerChapter } from './rules/table.mjs';
 import { drawTable, draftFor, effectReady, effectStatus, possibleSource } from './table-view.mjs';
-import { dealMarket, playbackFor, syncAward } from './auction-playback.mjs';
+import { auctionResult, dealMarket, playbackFor, syncAward } from './auction-playback.mjs';
 import { arenaAmbience } from './ambience.mjs';
 import { mountGestures } from './gestures.mjs';
 import {
@@ -330,10 +334,27 @@ function render() {
   clock();
 }
 let lastAuctionKey = '', lastAuctionCue = '';
+let serverOffset = null;
+let nextRoomProbeAt = 0;
+const roomProbeInterval = 2500;
+function tableNow() {
+  return room?.pausedAt ?? (room && serverOffset !== null ? performance.now() + serverOffset : Date.now());
+}
+function probeAuction(now) {
+  if (!connection || room?.phase !== 'playing' || document.hidden || navigator.onLine === false) return;
+  const waiting = ['auction', 'peek'].includes(v.phase) && !v.actors.includes(v.self);
+  const expired = v.deadline != null && now >= v.deadline + 750;
+  const receivedAt = performance.now();
+  if ((!waiting && !expired) || receivedAt < nextRoomProbeAt) return;
+  nextRoomProbeAt = receivedAt + roomProbeInterval;
+  void connection.sync();
+}
 function clock() {
   if (!v || !el('clock')) return;
-  const now = room?.pausedAt ?? Date.now();
-  const cue = syncAward(v, playback, el('motion').checked, now);
+  const now = tableNow();
+  // Online viewers see each reveal at the same time. Reduced motion still
+  // quiets the arena and CSS effects without revealing the result early.
+  const cue = syncAward(v, playback, !room && el('motion').checked);
   if (cue) {
     const key = v.matchId + '/' + v.epoch;
     if (key === lastAuctionKey && cue !== lastAuctionCue && !document.hidden) {
@@ -354,6 +375,7 @@ function clock() {
       : v.phase === 'growth' ? '整桌时间到，正在结算' : '整桌时间到，本战后结算';
     if (tableClock.textContent !== text) tableClock.textContent = text;
   }
+  probeAuction(now);
 }
 function receive(next) {
   if (!next) return;
@@ -361,13 +383,23 @@ function receive(next) {
     reset = !old || next.epoch !== old.epoch || next.matchId !== old.matchId;
   const blindSource = old?.interaction?.stage === 'offer' && next.interaction?.blind
     ? document.querySelector('.eventSlot.blind .eventCard')?.getBoundingClientRect() : null;
+  const missedAward = room && old?.matchId === next.matchId && old.battle === next.battle &&
+    old.batch === next.lastAward?.batch && !['award', 'peek'].includes(next.phase) &&
+    ((['auction', 'peek'].includes(old.phase) && (old.batch !== next.batch || next.phase === 'build')) ||
+      (old.phase === 'award' && !['winner', 'collect', 'home'].includes(lastAuctionCue)));
   v = next;
+  if (missedAward) {
+    queueMicrotask(() => {
+      if (v?.matchId === next.matchId && v.epoch === next.epoch)
+        notify('上批 · ' + auctionResult(v, v.lastAward));
+    });
+  }
   if (v.own && old?.matchId === v.matchId && old.phase === 'growth') {
     const acquired = v.own.relics.filter(id => !old.own?.relics.includes(id));
     if (acquired.length) notify('获得技能 · ' + acquired.map(id => items[id].name).join('、'));
   }
-  if (reset || !playback) playback = playbackFor(v);
-  else playback.deadline = v.deadline;
+  if (reset || !playback) playback = playbackFor(v, tableNow);
+  else playback.tableDeadline = v.deadline;
   if (reset) {
     closeDetail();
     const saved = getObj(draftKey());
@@ -408,10 +440,19 @@ function receive(next) {
       audio.play(x.stage === 'result' ? x.result.dice.length ? 'roll' : 'placement' : x.blind ? 'flip' : 'turn');
       animateEvent(v, el('motion').checked, blindSource);
     }
-    if (reset && v.phase === 'auction') dealMarket(v, el('motion').checked);
+    if (reset && v.phase === 'auction') dealMarket(v, el('motion').checked, tableNow());
   } else clock();
 }
 function acceptRoom(r) {
+  if (room?.roomCode !== r.roomCode || room?.matchId !== r.matchId) serverOffset = null;
+  if (Number.isFinite(r.serverTime)) {
+    // A buffered event cannot turn the animation clock backwards. The largest
+    // offset comes from the update with the shortest delivery delay.
+    const offset = r.serverTime - performance.now();
+    serverOffset = Math.max(serverOffset ?? offset, offset);
+  }
+  if (r.game?.seq !== room?.game?.seq || r.game?.epoch !== room?.game?.epoch)
+    nextRoomProbeAt = performance.now() + roomProbeInterval;
   room = r;
   mode = 'online';
   updateTools();
@@ -478,18 +519,27 @@ function selection() {
   if (!v?.own || !v.actors.includes(v.self)) throw Error('请等桌面提示轮到你');
 }
 function itemInfo(id, target) {
-  const x = items[id];
+  const x = items[id], example = itemExample(id,v?.scoringVersion);
+  const type = x.aim==='receive' ? '领了立即到账' :
+    x.kind==='tool' ? (x.aim==='auction' ? '竞拍时用' : x.aim==='growth' ? '选奖励时用' : '组牌时用')+' · 用完消耗' :
+    x.marketAction ? '技能 · 竞拍时用' : x.id==='ledger' ? '竞拍记账 · 领奖时用' :
+    activeAims.has(x.aim) ? '技能 · 组牌时用' : '技能 · 自动生效';
+  const reward = x.build?.reward;
+  const limit = x.auction || !reward || reward==='shape' ? '' :
+    reward==='points' || reward==='percent' ? '同类亮牌加分同时触发时，只拿最高一项。' :
+    reward==='silver' ? '同类亮牌返银同时触发时，只拿最高一项。' :
+    '亮牌战术同时触发时，优先救濒死，其次护盾、疗伤、加攻。';
   showDetail(target,
     x.name,
     '<div class="itemLine">' +
       gem(id) +
       '<div><b>' +
-      (x.aim === 'receive' ? '即时奖励' : x.kind === 'tool' ? '一次性道具' : '持续' + x.category) +
-      '　' +
+      type + '　' +
       ['', 'Ⅰ', 'Ⅱ', 'Ⅲ'][x.tier] +
       '</b><p>' +
       esc(itemDescription(id, v?.scoringVersion, v?.scoreOnly)) +
-      '</p></div></div>',
+      '</p>' + (example ? '<p class="itemExample">' + esc(example) + '</p>' : '') +
+      (limit ? '<p class="itemLimit">' + esc(limit) + '</p>' : '') + '</div></div>',
   );
 }
 async function use(id, target) {
@@ -504,9 +554,15 @@ async function use(id, target) {
   }
   if (v.phase === 'auction') {
     d.item = d.item === id ? null : id;
+    d.fallback = d.offer = d.target = d.back = null;
+    const marketKey=items[d.item]?.key;
+    if (marketKey==='silversmith') {d.silver=8;d.gold=0;}
     if (d.item === 'insure') d.gold = Math.max(1, d.gold);
-    if (d.item === 'tail') d.gold = 0;
-    notify(d.item ? itemDescription(id, v?.scoringVersion, v?.scoreOnly) : '已收回道具');
+    if (d.item === 'tail' || ['soloSilver','silverLoss'].includes(items[d.item]?.auction?.when)) d.gold = 0;
+    if (items[d.item]?.auction?.when === 'soloSilver') d.silver = 1;
+    if (items[d.item]?.auction?.when === 'goldLoss') d.gold = Math.max(1,d.gold);
+    if (items[d.item]?.trick) el('notice').hidden = true;
+    else notify(d.item ? itemHint(id, v.scoringVersion) : '已收回道具');
     return;
   }
   d.item = d.item === id ? null : id;
@@ -514,9 +570,10 @@ async function use(id, target) {
 }
 async function effect(values = {}) {
   const item = d.item;
+  const reserved = items[item]?.carry ? d.source : null;
   await send({ type: 'effect', item, card: d.source, ...values });
   d.item = d.source = null;
-  d.main = d.main.filter((x) => v.own.hand.some((c) => c.id === x) && x !== v.own.guard);
+  d.main = d.main.filter((x) => v.own.hand.some((c) => c.id === x) && x !== v.own.guard && x !== reserved);
   audio.play('merge');
   notify(items[item].name + ' 已发动');
 }
@@ -849,7 +906,8 @@ async function perform(act, val = '', target = null) {
           p.score +
           ' 分　·　' +
           p.handCount +
-          ' 张手牌</p><div class="stamps">' +
+          ' 张手牌</p>' + (p.scoreLien ? '<p>压分签 · '+esc(v.players.find(q=>q.id===p.scoreLien.source)?.name || '牌友')+'施放 · '+(p.scoreLien.cleared ? '已解除' : v.phase==='auction' && p.scoreLien.batch===v.batch-1 ? '本批跳过可解' : '本手少得 10%')+'</p>' : '') +
+          (p.swapped ? '<p>本战已盲换</p>' : '') + '<div class="stamps">' +
           [...p.relics, ...p.tools]
             .map((id) => button(items[id].name, 'inspectItem', id))
             .join('') +
@@ -869,9 +927,38 @@ async function perform(act, val = '', target = null) {
     case 'emptyLoot':
       await send({ type: 'pick', item: act === 'emptyLoot' ? null : val });
       break;
+    case 'lotPressure': {
+      const marks=(v.award?.pressure || v.pressure || []).filter(m=>m.card===val);
+      if (marks.length) showDetail(target,'明牌上的标记',marks.map(m=>{
+        const rule=pressureRule(m.key), names=m.owners.map(id=>v.players.find(p=>p.id===id)?.name).join('、');
+        return '<p><b>'+esc(rule.name)+' · '+esc(names)+'</b></p><p>'+esc(rule.counter)+'</p>';
+      }).join(''));
+      return;
+    }
+    case 'trickTarget':
+      selection();
+      if (items[d.item]?.trick && trickTarget(items[d.item].key,v.own,v.players.find(p=>p.id===val),v.scoreOnly,v.batch)) {
+        if (d.target !== val) d.back = null;
+        d.target = val;
+      }
+      break;
+    case 'swapBack': {
+      selection();
+      const seat = v.players.find(p => p.id === d.target);
+      const back = Number(val);
+      if (d.item === 'guild-blindSwap' && v.phase === 'auction' && seat && Number.isInteger(back) &&
+          back >= 0 && back < seat.handCount) d.back = back;
+      break;
+    }
+    case 'offerCard':
+      selection();
+      if(d.item==='guild-blindSwap' && v.phase==='auction' && v.own.hand.some(c=>c.id===val)) d.offer=val;
+      break;
     case 'lot':
       if (v.phase === 'auction' && v.actors.includes(v.self)) {
-        d.card = val;
+        if(d.item==='guild-backupBid' && d.card && val!==d.card) d.fallback=val;
+        else if(d.item==='guild-backupBid' && val===d.card) {d.card=null;d.fallback=null;}
+        else d.card=val;
         audio.play('select');
       } else if (v.phase === 'award') auctionBill(v, target);
       break;
@@ -880,7 +967,7 @@ async function perform(act, val = '', target = null) {
       const k = val.startsWith('silver') ? 'silver' : 'gold';
       d[k] = Math.max(
         0,
-        Math.min(v.own[k] + (k === 'silver' ? v.own.bank : 0), d[k] + (val.endsWith('+') ? 1 : -1)),
+        Math.min(k==='silver'?v.own.silver+v.own.bank:v.own.gold, d[k] + (val.endsWith('+') ? 1 : -1)),
       );
       break;
     }
@@ -891,13 +978,16 @@ async function perform(act, val = '', target = null) {
       const item =
         (act === 'bid' && ['tail', 'insure'].includes(d.item)) ||
         (act === 'blind' && d.item === 'peek') ||
-        (act === 'pass' && d.item === 'reserve')
+        (act === 'pass' && d.item === 'reserve') || items[d.item]?.auction?.kind===act || items[d.item]?.marketAction===act
           ? d.item
           : null;
       await send({
         type: 'seal',
         kind: act,
         card: d.card,
+        ...(items[item]?.trick ? {target:d.target} : {}),
+        ...(item==='guild-blindSwap' ? {offer:d.offer,back:d.back} : {}),
+        ...(item==='guild-backupBid' && d.fallback ? {fallback:d.fallback}:{}),
         silver: act === 'bid' ? d.silver : 0,
         gold: act === 'bid' ? d.gold : 0,
         item,
@@ -917,6 +1007,7 @@ async function perform(act, val = '', target = null) {
         v.own.guard,
         v.scoringVersion || 1,
         v.scoreOnly,
+        v.own,
       ).ids;
       break;
     case 'hand':
@@ -985,8 +1076,9 @@ async function perform(act, val = '', target = null) {
         v.own[val].length
           ? [...new Set(v.own[val])].map(id => {
               const count = v.own[val].filter(key => key === id).length;
-              return '<div class="itemLine">' + gem(id) + '<div><b>' + esc(items[id].name) +
-                (count > 1 ? ' ×' + count : '') + '</b><p>' + esc(itemDescription(id, v.scoringVersion, v.scoreOnly)) +
+              return '<div class="itemLine">' + gem(id) + '<div>' +
+                button(items[id].name+(count > 1 ? ' ×'+count : ''),'inspectItem',id,'itemName') +
+                '<p>' + esc(itemHint(id, v.scoringVersion)) +
                 '</p><small>' + esc(effectStatus(id, v)) + '</small>' +
                 (effectReady(id, v) ? button('使用', 'item', id) : '') + '</div></div>';
             }).join('')
@@ -997,7 +1089,7 @@ async function perform(act, val = '', target = null) {
       showDetail(target,
         '本战生效的道具',
         [
-          ...(v.own.boosts || []).map((effect) => 'once-' + effect),
+          ...(v.own.boosts || []).map(effect=>battleToolFor(effect)?.id).filter(Boolean),
           ...(v.own.adrenaline ? ['adrenaline'] : []),
         ]
           .map((id) => {
@@ -1018,6 +1110,11 @@ async function perform(act, val = '', target = null) {
     case 'auctionBill':
       auctionBill(v, target);
       return;
+    case 'inspectScore': {
+      const detail=target.closest('.scoreSlip')?.querySelector('template');
+      if(detail) showDetail(target,'算分明细',detail.innerHTML);
+      return;
+    }
     case 'battleBill':
       battleBill(v, target);
       return;
@@ -1095,6 +1192,15 @@ function bindPieceDetails(root) {
 }
 bindPieceDetails(el('world'));
 mountGestures(el('world'), { perform: handle });
+el('relics').addEventListener('wheel', (event) => {
+  const strip = event.target.closest('.skillStrip');
+  if (!strip || event.ctrlKey || event.shiftKey || event.deltaX || !event.deltaY ||
+      strip.scrollWidth <= strip.clientWidth) return;
+  const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 :
+    event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? strip.clientWidth : 1;
+  strip.scrollLeft += event.deltaY * unit;
+  event.preventDefault();
+}, { passive: false });
 document.addEventListener(
   'pointerdown',
   () => {
@@ -1129,6 +1235,7 @@ document.addEventListener('visibilitychange', () => {
     readPractice(true).then((n) => {
       if (mode === 'practice' && n) receive(n);
     });
+  else if (!document.hidden && connection) void connection.sync();
 });
 window.addEventListener('pagehide', () => {
   stash();
@@ -1138,8 +1245,12 @@ window.addEventListener('pagehide', () => {
 window.addEventListener('pageshow', () => {
   stage?.pause(room?.phase === 'paused');
   ambience.sync(v?.settings.arena || cfg.arena, !!v);
+  if (connection) void connection.sync();
 });
-if (window.isSecureContext && 'serviceWorker' in navigator) {
+const bootQuery = new URL(location.href).searchParams;
+const initialCode = bootQuery.get('room');
+const onlineEntry = /^\d{6}$/.test(initialCode || '') || bootQuery.get('play') === 'friends';
+if (!onlineEntry && window.isSecureContext && 'serviceWorker' in navigator) {
   const cachePractice = () =>
     fetch('./offline-list.json', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
@@ -1156,8 +1267,6 @@ document.addEventListener('last-hand-seat-ended', () => {
   void home();
   notify('席位连接已结束，可从朋友同桌重新进入。');
 });
-const bootQuery = new URL(location.href).searchParams;
-const initialCode = bootQuery.get('room');
 await home();
 restoreBook(v);
 initScene();

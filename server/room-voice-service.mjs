@@ -22,13 +22,13 @@ export function createRoomVoiceService({media,apiKey,secret,now=Date.now,id=rand
  function authority(a,watching=false){if(closed||!available||(media.ready===false&&!(watching&&media.recovering)))fail(424,'VOICE_UNAVAILABLE','房间语音暂时不可用，文字聊天和游戏可继续。');
   if(!a||!supportsRoomVoice(a.gameType)||![a.roomId,a.playerId,a.sessionId].every(token))fail(403,'VOICE_MEMBER','请恢复房间席位后加入语音。');}
  const find=a=>[...terminals.values()].find(m=>m.roomId===a.roomId&&m.playerId===a.playerId);
- function notify(m){for(const revoke of revocations)try{revoke(m.id);}catch{}for(const s of subscribers)if(s.roomId===m.roomId&&s.sessionId===m.sessionId)try{s.receive({roomId:m.roomId,target:m.id,kind:'closed'});}catch{s.error?.();}}
- function forgetTerminals(){
+ function notify(m,resumable=false){for(const revoke of revocations)try{revoke(m.id);}catch{}for(const s of subscribers)if(s.roomId===m.roomId&&s.sessionId===m.sessionId)try{s.receive({roomId:m.roomId,target:m.id,kind:'closed',...(resumable?{resumable:true}:{})});}catch{s.error?.();}}
+ function forgetTerminals(resumable=false){
   const prior=[...terminals.values()];
   terminals.clear();
-  for(const m of prior)notify(m);
+  for(const m of prior)notify(m,resumable);
  }
- media.onInterrupted?.(()=>{mediaEpoch++;forgetTerminals();});
+ media.onInterrupted?.(()=>{mediaEpoch++;forgetTerminals(true);});
  function stop(){if(!available)return;available=false;forgetTerminals();owned(Promise.resolve().then(()=>media.close()).catch(()=>{stopError=Error('Owned audio process stop was not confirmed.');}));}
  function remove(m){if(terminals.get(m.id)===m)terminals.delete(m.id);notify(m);
   return owned(Promise.resolve().then(()=>media.remove({room:roomName(m.roomId),identity:m.id})).catch(()=>{stop();}));}
@@ -50,9 +50,11 @@ export function createRoomVoiceService({media,apiKey,secret,now=Date.now,id=rand
   async prepare(a,action,body){authority(a);
    if(action==='leave')return {action,a:{...a},m:current(a,body),mediaEpoch};
    if(action!=='join')fail(404,'VOICE_ENDPOINT','语音接口不存在。');
-   if(!exact(body,['clientId'])||!token(body.clientId))fail(400,'VOICE_INPUT','语音终端信息无效。');
+  const resume=exact(body,['clientId','resume'])&&body.resume===true;
+  if((!resume&&!exact(body,['clientId']))||!token(body.clientId))fail(400,'VOICE_INPUT','语音终端信息无效。');
    if(![...subscribers].some(s=>s.roomId===a.roomId&&s.sessionId===a.sessionId))fail(409,'VOICE_STREAM_REQUIRED','先恢复房间连接，再加入语音。');
    const previous=find(a),reuse=previous&&same(a,previous)&&previous.clientId===body.clientId&&previous.validUntil>now();
+  if(resume&&previous&&!reuse)fail(409,'VOICE_TERMINAL_CHANGED','另一设备已加入语音，请重新确认。');
    const m=reuse?previous:{...a,id:id(),clientId:body.clientId,validUntil:now()+leaseMs};
    authority(a);const issuedAt=now();
    const signed=signVoiceToken({apiKey,secret,subject:m.id,grant:{room:roomName(a.roomId),roomJoin:true,canSubscribe:true,canPublish:true,canPublishData:true,canPublishSources:['microphone'],canUpdateOwnMetadata:false},metadata:{playerId:a.playerId},now:issuedAt});
@@ -75,7 +77,7 @@ export function createRoomVoiceService({media,apiKey,secret,now=Date.now,id=rand
   invalidateSession(sessionId){for(const m of [...terminals.values()])if(m.sessionId===sessionId)remove(m);},
   subscribe(a,receive,error){if(closed||!available||(media.ready===false&&!media.recovering))return ()=>{};authority(a,true);if(subscribers.size>=1600)fail(424,'VOICE_CAPACITY','语音连接暂时繁忙。');const s={roomId:a.roomId,sessionId:a.sessionId,receive,error};subscribers.add(s);
    return (retainLease=false)=>{subscribers.delete(s);if(!retainLease&&![...subscribers].some(x=>x.roomId===a.roomId&&x.sessionId===a.sessionId))for(const m of [...terminals.values()])if(m.roomId===a.roomId&&m.sessionId===a.sessionId)remove(m);};},
-  packet(a,value){authority(a,true);return value?.kind==='closed'&&value.roomId===a.roomId?{roomId:a.roomId,target:value.target,kind:'closed'}:null;},
+  packet(a,value){authority(a,true);return value?.kind==='closed'&&value.roomId===a.roomId?{roomId:a.roomId,target:value.target,kind:'closed',...(value.resumable===true?{resumable:true}:{})}:null;},
   async settle(){while(tasks.size)await Promise.allSettled([...tasks]);},
   close(){if(closeFlight)return closeFlight;stop();closed=true;timers.clearInterval(sweep);subscribers.clear();revocations.clear();closeFlight=(async()=>{while(tasks.size)await Promise.allSettled([...tasks]);if(stopError)throw stopError;})();return closeFlight;},
  };

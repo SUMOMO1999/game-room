@@ -4,6 +4,7 @@ import { eventHint } from './display-copy.mjs';
 
 const byId = (v, id) => v.players.find((p) => p.id === id)?.name || '牌友';
 const who = (v, id) => esc(byId(v, id));
+const rewardFor = (interaction, id) => interaction?.pointRewards?.[id] ?? interaction?.pointMultiplier;
 const rate = '本桌每人每次所得奖分按 10 分换 1 银，零头再换 1 银。';
 export function eventInfo(v, id, trigger) {
   const card = eventCards[id];
@@ -12,7 +13,7 @@ export function eventInfo(v, id, trigger) {
     trigger,
     card.name,
     '<p>' +
-      esc(card.rules) +
+      esc(v?.scoreOnly ? eventHint(card, true, true, rewardFor(v.interaction, id)) : card.rules) +
       '</p>' +
       (!v?.scoreOnly && !card.survival ? '<p>' + rate + '</p>' : ''),
   );
@@ -94,7 +95,7 @@ function offer(v, x, can, choice) {
           esc(title) +
           '</b>' +
           '<small>' +
-          (card ? esc(eventHint(card, v.scoreOnly)) : '确认后揭晓') +
+          (card ? esc(eventHint(card, v.scoreOnly, false, rewardFor(x, id))) : '确认后揭晓') +
           '</small></button>' +
           (card
             ? '<button type="button" class="eventHelp" data-act="eventInfo" data-val="' +
@@ -223,7 +224,7 @@ export function interactionPanel(v, preview) {
   let previewText = '';
   if (choice?.type === 'eventPick') {
     const selected = eventCards[x.offers[choice.slot]];
-    previewText = selected ? eventHint(selected, v.scoreOnly, true) : '牌面保密，确认后翻开并发动。';
+    previewText = selected ? eventHint(selected, v.scoreOnly, true, rewardFor(x, selected.id)) : '牌面保密，确认后翻开并发动。';
   }
   const confirmLabel = x.stage === 'offer' ? (choice?.slot === 2 ? '确认翻牌' : '确认选牌') :
     x.stage === 'target' ? '确认人选' : '确认锁定';
@@ -239,6 +240,7 @@ export function interactionPanel(v, preview) {
     who(v, x.host) +
     '</b></span>' +
     (x.target ? '<span>↔ ' + who(v, x.target) + '</span>' : '') +
+    (x.pointPool && x.stage === 'offer' ? '<span class="eventPool">奖池剩 ' + x.pointPool.remaining + ' 分</span>' : '') +
     '</div>' +
     '<h2>' +
     (card
@@ -256,7 +258,7 @@ export function interactionPanel(v, preview) {
       : '') +
     '</h2><div class="eventBody">' +
     (card && x.stage !== 'result'
-      ? '<p class="eventRules">' + esc(eventHint(card, v.scoreOnly, true)) + '</p>'
+      ? '<p class="eventRules">' + esc(eventHint(card, v.scoreOnly, true, rewardFor(x, card.id))) + '</p>'
       : '') +
     body +
     (can && x.stage === 'offer' ? '<p class="eventPreview" aria-live="polite">' + esc(previewText || '点牌看效果') + '</p>' : '') +

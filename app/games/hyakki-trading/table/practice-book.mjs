@@ -1,6 +1,7 @@
 import { cardsFor, rolesFor, isExpansion, getCard } from '../presentation-content.mjs';
 import { CARDS as baseCards } from '../content/definitions.mjs';
 import { PUBLIC_ORDERS, EXPANSION_TWO_PACK_ID } from '../content/expansion-two.mjs';
+import { renderPublicOrderFace } from '../digital-card-ui.mjs';
 import { tag, printCard } from './pieces.mjs';
 
 const editions = { base: '原版', 'six-trades-v1': '六行百业', [EXPANSION_TWO_PACK_ID]: '商路风云' };
@@ -62,7 +63,9 @@ export function practiceBook(root, newFullGame) {
       : [face.summary, ...(face.details ?? []), face.example];
     for (const line of lines.filter(Boolean)) copy.append(tag('p', '', line));
     detail.replaceChildren();
-    if (!order) {
+    if (order) {
+      detail.insertAdjacentHTML('afterbegin', renderPublicOrderFace(face));
+    } else {
       const sample = tag('span', 'm-sample');
       printCard(sample, face.id, config);
       detail.append(sample);
@@ -87,7 +90,8 @@ export function practiceBook(root, newFullGame) {
       const item = button('', () => showPiece(piece, item));
       item.dataset.entry = piece.id;
       if (kind === 'orders') {
-        item.append(tag('strong', '', piece.name), tag('span', '', piece.summary), tag('b', '', piece.silver + ' 两'));
+        item.setAttribute('aria-label', piece.name + '，' + piece.summary + '，领' + piece.silver + '两');
+        item.innerHTML = renderPublicOrderFace(piece);
       } else printCard(item, piece.id, config);
       return item;
     });

@@ -1,0 +1,274 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  --table: var(--theme-base, #192d29);
+  --surface: var(--theme-surface, #203a31);
+  --control: var(--theme-control, #25443b);
+  --edge: var(--theme-border, #ac9970);
+  --accent: var(--theme-accent, #e3c184);
+  --ink: var(--theme-ink, #f6ecd9);
+  --muted: var(--theme-muted, #ced9c9);
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --usable-width: calc(100dvw - var(--safe-left) - var(--safe-right));
+  --usable-height: calc(100dvh - var(--safe-top) - var(--safe-bottom));
+  --view-width: var(--usable-width);
+  --view-height: var(--usable-height);
+  --view-angle: 0deg;
+  background: var(--table);
+  color: var(--ink);
+  overscroll-behavior: none;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { overflow: clip; }
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background:
+    radial-gradient(ellipse at 52% 36%, var(--theme-glow, #305449) 0%, transparent 74%),
+    repeating-linear-gradient(135deg, #ffffff02 0 1px, transparent 1px 5px),
+    var(--table);
+}
+[hidden] { display: none !important; }
+
+.mine-viewport {
+  position: fixed;
+  top: var(--safe-top);
+  left: var(--safe-left);
+  width: var(--usable-width);
+  height: var(--usable-height);
+  overflow: clip;
+}
+.mine-view {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--view-width);
+  height: var(--view-height);
+  transform: translate(-50%, -50%) rotate(var(--view-angle));
+  container: mine-view / size;
+}
+.mine-screen {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: 100%;
+  gap: clamp(5px, 1.2vmin, 12px);
+  margin-inline: auto;
+  max-width: 1800px;
+  padding: 8px 10px 10px;
+}
+.mine-footer {
+  display: grid;
+  gap: 5px;
+}
+.mine-footer-controls {
+  display: grid;
+  grid-template: "title navigation" auto "toolbar toolbar" auto / minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px 8px;
+}
+.mine-footer h1 {
+  grid-area: title;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin: 0;
+  font-size: clamp(18px, 3.4vmin, 26px);
+  white-space: nowrap;
+}
+.mine-footer small { color: var(--muted); font-size: 12px; font-weight: 500; }
+.mine-footer nav, .mine-toolbar, .mine-modes {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.mine-footer nav { grid-area: navigation; justify-self: end; }
+.mine-toolbar { grid-area: toolbar; justify-content: center; }
+.mine-status {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 5px 10px;
+}
+.mine-status:not(:has(> :not([hidden]))) { display: none; }
+.mine-meter {
+  display: grid;
+  gap: 1px;
+  min-width: 54px;
+  padding: 2px 5px;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  background: var(--table);
+  text-align: center;
+}
+.mine-meter span { color: var(--muted); font-size: 10px; }
+.mine-meter output, .mine-meter time {
+  color: var(--accent);
+  font: 700 clamp(16px, 2.4cqw, 24px)/1 ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.mine-footer :is(a, button), .mine-dialog button {
+  min-height: 36px;
+  padding: 5px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  color: inherit;
+  background: var(--control);
+  font: inherit;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mine-footer a { display: grid; place-items: center; text-decoration: none; }
+.mine-restart {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+#restart-face { font: 700 18px/1 system-ui; }
+.mine-modes [aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--table);
+}
+.mine-screen :is(button, a):not(.mine-cell):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.mine-stage {
+  --board-rows: 9;
+  --board-columns: 9;
+  --frame: 4px;
+  --frame-trim: calc(2 * var(--frame) + 1px);
+  container-type: size;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+}
+.mine-board-frame {
+  /* Both axes limit the same square size so the complete grid fits the stage. */
+  --cell: min(
+    calc((100cqw - var(--frame-trim)) / var(--board-columns)),
+    calc((100cqh - var(--frame-trim)) / var(--board-rows))
+  );
+  border: var(--frame) solid color-mix(in srgb, var(--edge) 70%, var(--table));
+  border-radius: min(11px, calc(var(--frame) + var(--cell) * .16));
+  background: #b8a588;
+  box-shadow: 0 5px 0 color-mix(in srgb, var(--table) 60%, #000), 0 12px 26px #0005;
+}
+#board { width: max-content; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.mine-row { display: flex; }
+.mine-cell {
+  display: grid;
+  place-content: center;
+  width: var(--cell);
+  height: var(--cell);
+  padding: 0;
+  flex: none;
+  border: 1px solid #ad9979;
+  border-radius: min(2px, calc(var(--cell) * .08));
+  background: linear-gradient(145deg, #f4ead1, #ddcca7);
+  box-shadow: inset 1px 1px #fff9e9, inset -1px -1px #c2ac86;
+  color: #24372b;
+  font: 800 min(54px, calc(var(--cell) - 2px), max(16px, calc(var(--cell) * .58)))/1 system-ui;
+  cursor: pointer;
+}
+.mine-cell:is([data-state="open"], [data-state="hit"], [data-state="mine"], [data-pressed]) {
+  border-color: #bdaf92;
+  box-shadow: none;
+  background: #d7cbb3;
+}
+.mine-cell[data-state="hit"] { background: #a93839; color: white; }
+.mine-cell[data-state="wrong"], .mine-cell[data-state="flag"] { color: #872237; }
+.mine-cell[data-number="1"] { color: #154d96; }
+.mine-cell[data-number="2"] { color: #205a29; }
+.mine-cell[data-number="3"] { color: #8b2628; }
+.mine-cell[data-number="4"] { color: #422878; }
+.mine-cell[data-number="5"] { color: #683015; }
+.mine-cell[data-number="6"] { color: #15585f; }
+.mine-cell[data-number="7"] { color: #221e1d; }
+.mine-cell[data-number="8"] { color: #53464c; }
+.mine-cell:focus-visible {
+  --focus-ring: min(3px, calc(var(--cell) * .16));
+  outline: var(--focus-ring) solid #163c67;
+  outline-offset: calc(-1 * var(--focus-ring));
+  z-index: 1;
+}
+
+.mine-result { display: flex; align-items: center; justify-content: center; gap: 7px; flex-wrap: wrap; }
+.mine-result strong { font-size: 13px; }
+.mine-result button:disabled { display: none; }
+#save-message { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 5px; margin: 0; color: var(--muted); font-size: 12px; }
+/* Native modal dialogs enter the top layer and need the table's orientation too. */
+dialog {
+  position: fixed;
+  inset: calc(var(--safe-top) + var(--usable-height) / 2) auto auto
+    calc(var(--safe-left) + var(--usable-width) / 2);
+  transform: translate(-50%, -50%) rotate(var(--view-angle));
+  width: min(410px, calc(var(--view-width) * .94));
+  max-width: none;
+  max-height: calc(var(--view-height) * .9);
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  color: inherit;
+  background: var(--surface);
+}
+#settings-panel.game-settings-dialog[open] {
+  width: min(440px, calc(var(--view-width) - 24px));
+  max-width: calc(var(--view-width) - 24px);
+  max-height: calc(var(--view-height) - 24px);
+}
+dialog::backdrop { background: #0e231fc9; }
+.mine-dialog { display: grid; gap: 12px; padding: 15px; }
+.mine-dialog header, .mine-dialog-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mine-dialog header { justify-content: space-between; }
+.mine-dialog h2, .mine-dialog p { margin: 0; }
+.mine-dialog label { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.mine-dialog select { max-width: 100%; color: inherit; font: inherit; background: var(--table); padding: 5px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+@media (pointer: coarse) {
+  .mine-footer :is(a, button), .mine-dialog button { min-height: 44px; min-width: 44px; }
+}
+
+@media (max-width: 650px) and (max-aspect-ratio: 4/5) and (any-pointer: coarse) {
+  :root {
+    --view-width: var(--usable-height);
+    --view-height: var(--usable-width);
+    --view-angle: 90deg;
+  }
+}
+
+@container mine-view (min-width: 480px) {
+  .mine-footer-controls { grid-template: "title toolbar navigation" auto / auto minmax(0, 1fr) auto; }
+}
+
+@container mine-view (max-width: 600px) {
+  .mine-footer-controls { column-gap: 5px; }
+  .mine-footer h1 { font-size: 16px; gap: 4px; }
+  .mine-footer small { font-size: 10px; }
+  .mine-footer :is(a, button) { padding-inline: 6px; font-size: 14px; }
+  .mine-meter { min-width: 44px; padding-inline: 3px; }
+  .mine-footer nav, .mine-toolbar, .mine-modes { gap: 4px; }
+  #restart-face { font-size: 16px; }
+}
+
+@container mine-view (max-height: 440px) {
+  .mine-screen { gap: 4px; padding: 4px 6px 6px; }
+  .mine-stage { --frame: 3px; }
+  .mine-footer :is(a, button) { min-height: 34px; padding-block: 4px; }
+}
+
+@container mine-view (max-width: 360px) {
+  .mine-screen { padding-inline: 6px; }
+  .mine-stage { --frame: 3px; }
+}

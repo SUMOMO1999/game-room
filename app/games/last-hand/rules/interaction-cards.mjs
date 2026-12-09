@@ -415,6 +415,66 @@ export const eventCards = Object.freeze(
     ),
   ),
 );
+// Maximum original points the card can pay across all seats. Convert its
+// awards against this maximum so even a full table stays within its share.
+const maximumAward = {
+  rps: 20,
+  colorBluff: 20,
+  oddEven: n => 15 * n,
+  highLow: n => 18 * n,
+  harmony: 40,
+  split: 30,
+  minority: n => Math.max(8 * n, 18 * Math.floor((n - 1) / 2)),
+  majority: n => 12 * n,
+  singleSuit: n => n <= 4 ? 18 * n : 54 + 2 * (n - 3),
+  uniqueHigh: 24,
+  twoPots: 30,
+  prizeBid: 30,
+  diceDuel: 20,
+  relay: n => n === 2 ? 12 : 24 * Math.floor(n / 2),
+  bouquet: n => 6 * n + 16 * Math.floor(n / 2),
+  closeSeven: 20,
+  levy: n => 5 + 3 * (n - 1),
+  richPurse: 10,
+  safety: 28,
+  draftLeader: 25,
+  patron: 22,
+  cushion: n => 24 + 2 * (n - 1),
+  reliefVote: n => 6 * (n - 1),
+  borrowSuit: 33,
+  royalTea: n => 28 + 3 * n,
+  smallSteps: n => 12 * n + 8,
+  makeTen: 26,
+  blindBag: 28,
+  doubleTicket: 30,
+  secondDie: 24,
+  redEnvelope: n => 22 + 6 * (n - 1),
+  receipts: n => 10 + 3 * (n - 1),
+};
+const steadyAwards = new Set(['levy', 'richPurse', 'cushion', 'receipts']);
+const riskAwards = new Set(['oddEven', 'highLow', 'split', 'safety', 'blindBag', 'secondDie']);
+const largeAwards = new Set(['twoPots', 'redEnvelope']);
+const quota = (handPoints, basisPoints) => Math.floor(handPoints * basisPoints / 10000);
+const pointsPaid = (receipts) => receipts.reduce(
+  (total, receipt) => total + receipt.gains.reduce((sum, gain) => sum + gain.points, 0), 0,
+);
+export function interactionPointPool(g) {
+  if (g.interactionPointsVersion !== 2) return null;
+  const limit = quota(g.handPointsTotal, 800);
+  return { limit, remaining: limit - pointsPaid(g.interaction.results) };
+}
+export function interactionReward(g, event = g.interaction.event, turn = g.interaction.turn) {
+  if (g.interactionPointsVersion !== 2) return interactionPointMultiplier(g);
+  const cap = largeAwards.has(event) ? 550 : steadyAwards.has(event) ? 150 : riskAwards.has(event) ? 250 : 200;
+  const remaining = quota(g.handPointsTotal, 800) - pointsPaid(g.interaction.results.slice(0, turn));
+  const base = maximumAward[event];
+  const units = typeof base === 'function' ? base(g.showdown.length) : base;
+  return { limit: Math.min(quota(g.handPointsTotal, cap), remaining), units };
+}
+export function awardPoints(points, reward = 1, shares = 1) {
+  const { limit, units } = typeof reward === 'number' ? { limit: reward, units: 1 } : reward;
+  return Math.floor(points * limit / (units * shares));
+}
 const staticOptions = {
   rps: [
     ['rock', '石头'],
@@ -497,6 +557,19 @@ const staticOptions = {
     ['shield', '1 盾和 1 银'],
   ],
 };
+function median(values) {
+  const ordered = values.sort((a, b) => a - b);
+  const center = Math.floor(ordered.length / 2);
+  return ordered.length % 2 ? ordered[center] : (ordered[center - 1] + ordered[center]) / 2;
+}
+export function interactionPointMultiplier(g) {
+  if (!g.scoreOnly || g.interactionPointsVersion !== 1 || !g.showdown.length) return 1;
+  // These totals were fixed at reveal, so both events use the same multiplier
+  // even if the first one changes the standings.
+  const hand = median(g.showdown.map((row) => row.points));
+  const accumulatedPerBattle = median(g.showdown.map((row) => row.total)) / g.battle;
+  return Math.max(1, Math.round(Math.max(hand, accumulatedPerBattle) / 100));
+}
 export function answerOptions(g, id) {
   const x = g.interaction,
     input = eventCards[x.event]?.input;
@@ -521,9 +594,13 @@ export function answerOptions(g, id) {
         { 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }[rank] || String(rank),
       ]);
   } else options = staticOptions[input];
+  const reward = ['patron', 'relief', 'forecast'].includes(input) ? interactionReward(g) : 1;
   return options
     .filter(
       ([value]) => !(input === 'relief' && value === 'silver' && !p.silver),
     )
-    .map(([value, label]) => ({ value, label }));
+    .map(([value, label]) => ({
+      value,
+      label: reward === 1 ? label : label.replace(/\d+(?= (?:奖)?分)/g, (n) => String(awardPoints(Number(n), reward))),
+    }));
 }

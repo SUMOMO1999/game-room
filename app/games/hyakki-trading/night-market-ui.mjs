@@ -101,7 +101,7 @@ export function mountNightMarket({root}) {
   members.innerHTML = '<span class="nm-header-full">全部商铺</span><span class="nm-header-short" aria-hidden="true">商铺</span>';
   const history = document.createElement('button'); history.type = 'button'; history.dataset.hyAction = 'history'; history.className = 'nm-header-history'; history.textContent = '战况';
   function syncPhoneHeader(){
-    if (root.ownerDocument.body.classList.contains('merchant-table')) return;
+    if (root.ownerDocument.body.classList.contains('merchant-table') && !root.classList.contains('hy-ready-room')) return;
     const peers=$('yg-peer');
     const {width,height} = frame();
     if(width<=1150&&height<=500&&width>height){if(peers.parentElement!==header)header.insertBefore(peers,root.querySelector('.room-toolbar'));}

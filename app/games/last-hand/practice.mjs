@@ -1,8 +1,12 @@
+import { usesHandcraft } from './rules/handcraft.mjs';
+import {usesExpandedPool} from './rules/expanded-pool.mjs';
+import { doubleCoinPointsVersion, usesLongStreetTiers, usesRouteRules, usesBuildRules } from './rules/catalog.mjs';
 import { newMatch, applyMove, step, dueAt, viewFor, settings } from './rules/match.mjs';
 import { battlesPerChapter } from './rules/table.mjs';
 import { opponent } from './rules/opponent.mjs';
 import { unique } from './widgets.mjs';
 const me = 'local-player';
+const practiceSlots = ['practice-handcraft','practice-guild-pool','practice-long-street', 'practice-double-coins', 'practice-route-pool', 'practice-build-pool', 'practice-points-v4', 'practice-points-v3', 'practice-points-v2', 'practice-points-v1', 'practice'];
 let openPromise;
 function database() {
   return (openPromise ??= new Promise((ok, fail) => {
@@ -19,21 +23,28 @@ async function change(f, replace = false) {
   const db = await database();
   return new Promise((ok, fail) => {
     const tx = db.transaction('seats', 'readwrite'),
-      s = tx.objectStore('seats'),
-      original = s.get('practice'),
-      points = s.get('practice-points-v1');
+      s = tx.objectStore('seats');
+    const reads = practiceSlots.map(key => s.get(key));
     let value, error;
-    // An already-open older tab only knows the original slot. Its ticks must never
-    // apply the old attack rules to a practice table created under the points rules.
-    points.onsuccess = () => {
+    // Old open tabs cannot apply their version's rules to a new practice slot.
+    reads.at(-1).onsuccess = () => {
       try {
-        const next = f(points.result || original.result || null);
+        const next = f(reads.find((read) => read.result)?.result || null);
         if (next?.save) {
-          const isolated = next.save.game.scoreOnly === true || next.save.game.interactionVersion === 1;
-          s.put(next.save, isolated ? 'practice-points-v1' : 'practice');
-          const other = isolated ? original.result : points.result;
-          if (other && (replace || other.game.matchId === next.save.game.matchId))
-            s.delete(isolated ? 'practice' : 'practice-points-v1');
+          const game = next.save.game;
+          const slot = usesHandcraft(game.scoringVersion) ? 'practice-handcraft' : usesExpandedPool(game.scoringVersion) ? 'practice-guild-pool' : usesLongStreetTiers(game.scoringVersion) ? 'practice-long-street' :
+            game.scoringVersion === doubleCoinPointsVersion ? 'practice-double-coins' :
+            usesRouteRules(game.scoringVersion) ? 'practice-route-pool' :
+            usesBuildRules(game.scoringVersion) ? 'practice-build-pool' :
+            game.scoringVersion === 3 ? 'practice-points-v4' :
+            game.interactionPointsVersion === 2 ? 'practice-points-v3' :
+            game.interactionPointsVersion === 1 ? 'practice-points-v2' :
+            (game.scoreOnly === true || game.interactionVersion === 1) ? 'practice-points-v1' : 'practice';
+          s.put(next.save, slot);
+          for (const [index, key] of practiceSlots.entries()) {
+            const other = reads[index].result;
+            if (key !== slot && other && (replace || other.game.matchId === game.matchId)) s.delete(key);
+          }
         }
         value = next?.value;
       } catch (e) {

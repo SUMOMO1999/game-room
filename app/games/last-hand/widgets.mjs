@@ -46,7 +46,7 @@ export function face(c, { action = '', sel = false, badge = '', css = '', label 
   const description = esc((label ? label + ' ' : '') + cardName(c));
   const art = '<img draggable="false" alt="" src="./assets/cards/' + c.suit + c.rank + '.webp">' +
     (badge ? '<span class="badge">' + esc(badge) + '</span>' : '');
-  if (!action) return '<span role="img" aria-label="' + description + '" class="face ' +
+  if (!action) return '<span role="img" data-card="' + esc(cardName(c)) + '" aria-label="' + description + '" class="face ' +
     esc(css) + (sel ? ' selected' : '') + '">' + art + '</span>';
   return (
     '<button type="button" class="face ' +

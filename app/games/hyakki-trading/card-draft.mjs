@@ -1,5 +1,7 @@
 import { GOODS, getCard } from './presentation-content.mjs';
-import { buildChoiceSelection, cardKey, goodsTotal } from './game-ui-model.mjs';
+import { buildChoiceSelection, cardKey, goodsTotal, needsTemporarySlot } from './game-ui-model.mjs';
+import { quoteGoodsTrade } from './trade-contract.mjs';
+import { economicUsage } from './configured/role-state.mjs';
 
 const ids = GOODS.map(good => good.id).sort();
 const stockIds = stock => ids.filter(id => stock?.[id] > 0);
@@ -15,7 +17,9 @@ export function cardDraftChoices(game, selfId, detail) {
   const options = (kind, values, title) => ({ kind: detail.tool ? 'tool' : 'character', code,
     ownerId: selfId, actorId: selfId, targetId: peer?.id, sourceCards: [detail.card],
     title, choice: { kind, options: values } });
-  const goods = (kind, stock, minimum, maximum, title) => options(kind, [{ goods: { ...stock }, minimum, maximum }], title);
+  const goods = (kind, stock, minimum, maximum, title, refined) => options(kind, [
+    { goods: { ...stock }, minimum, maximum, ...(refined ? {refined} : {}) }
+  ], title);
   const cards = hand.map(cardKey).sort();
   const payments = [...self.hand.map(card => ({ zone: 'hand', cardId: cardKey(card) })),
     ...self.tools.map(card => ({ zone: 'tool', cardId: cardKey(card) }))]
@@ -45,7 +49,7 @@ export function cardDraftChoices(game, selfId, detail) {
       const cardFace = getCard(card.definitionId);
       return cardFace.category === 'goods' && (cardFace.recipe?.count ?? goodsTotal(cardFace.goods)) === 3;
     }).map(card => ({ cardId: cardKey(card) })), '点手牌里的三件货物牌，决定卖价'),
-    goods('sell-goods', self.goods, 3, 3, '选择自己出售的3件库存')];
+    goods('sell-goods', self.goods, 3, 3, '选择自己出售的3件库存', self.refined)];
     case 'C06': return [options('exchange', stockIds(self.goods).flatMap(fromGoodsId =>
       ids.filter(toGoodsId => toGoodsId !== fromGoodsId && game.bankGoods[toGoodsId] >= self.goods[fromGoodsId])
         .map(toGoodsId => ({ fromGoodsId, toGoodsId }))), '整类库存换成同数的另一类')];
@@ -56,7 +60,7 @@ export function cardDraftChoices(game, selfId, detail) {
     case 'C11': return [options('recover-tool', game.discard.filter(card => getCard(card.definitionId).category === 'tool')
       .map(card => ({ cardId: cardKey(card) })), '取回公开弃牌里的1件道具')];
     case 'C13': return [goods('sell-stock', self.goods, 1,
-      Math.min(goodsTotal(self.goods), Math.floor((Number.MAX_SAFE_INTEGER - self.silver) / 2)), '每交回1件库存，取得2两')];
+      Math.min(goodsTotal(self.goods), Math.floor((Number.MAX_SAFE_INTEGER - self.silver) / 2)), '每交回1件库存，取得2两', self.refined)];
     default: return [];
   }
 }
@@ -66,11 +70,23 @@ export function cardDraftSelections(game, selfId, detail) {
     selection: buildChoiceSelection(pending, detail.choiceInputs?.[index] ?? {}) }));
 }
 
-export function cardDraftCost(game, selfId, detail, selections = [], { short = false, borrowed = false } = {}) {
+export function brokerQuote(game, owner, selections) {
+  const trade = owner.hand.find(card => cardKey(card) === selections[0]?.selection?.cardId);
+  const payment = selections[1]?.selection;
+  return quoteGoodsTrade({owner, bankGoods:game.bankGoods, usage:economicUsage(game.turnUsage), bookLayers:game.bookLayers,
+    definitionId:trade.definitionId, direction:'sell', materials:payment.goods, refinedMaterials:payment.refined, broker:true});
+}
+
+export function cardDraftCost(game, selfId, detail, selections = [], { short = false, borrowed = false, quote } = {}) {
   const face = getCard(detail.card.definitionId), code = face.sourceCode;
   const self = game.players.find(player => player.id === selfId);
   const selection = selections[0]?.selection;
-  const extraTemporary = count => self && !self.temporaryOccupied && goodsTotal(self.goods) + count > self.ordinaryCapacity ? '；新占临时格另付2两' : '';
+  if (code === 'C05' && !borrowed) {
+    const trade = self.hand.find(card=>cardKey(card)===selection?.cardId);
+    const price = quote?.saleProceeds ?? (trade ? getCard(trade.definitionId).sellSilver+2*game.bookLayers : null);
+    return price == null ? '1行动 · 选货物牌和3件库存' : `1行动 · 卖得${price}两`;
+  }
+  const extraTemporary = count => needsTemporarySlot(self,count) ? '；新占临时格另付2两' : '';
   if (borrowed) {
     if(short){
       const fees={T01:`搜到后${selection?.kind==='card'?'弃手牌':'付1两'}`,T02:'双方各换1货',T03:'弃1～2手牌补同数',T04:'各留1张',T05:'付1两',T06:'交1货',T08:'弃所选牌得2两',T09:'付2两',T10:'弃所选牌'};
@@ -102,10 +118,6 @@ export function cardDraftCost(game, selfId, detail, selections = [], { short = f
       return '确认使用耗1行动；取消保留原状。';
     }
     if (code === 'C10') return `1行动＋2两${extraTemporary(2)}；放不下再选保留。`;
-    if (code === 'C05') {
-      const card=self.hand.find(card=>cardKey(card)===selection?.cardId);
-      return `1行动；出售3件，获得${card?getCard(card.definitionId).sellSilver+2*game.bookLayers:'牌面卖价'}两。`;
-    }
     if (code === 'C13' && selection) return `1行动；出售${goodsTotal(selection.goods)}件，得${goodsTotal(selection.goods)*2}两。`;
     if (code === 'C01' && selection?.branch === 'goods') return `1行动${extraTemporary(Math.min(2,game.bankGoods[selections[1]?.selection?.goodsId]??0))}；对手抽最多2张。`;
     if (code === 'M01') return `1行动；生效取1货${extraTemporary(1)}；被反制不收货物费。`;
@@ -121,10 +133,6 @@ export function cardDraftCost(game, selfId, detail, selections = [], { short = f
     return '确认后耗1行动并使用道具；取消不扣费、不横置。';
   }
   if (code === 'C10') return `确认后耗1行动、付2两${extraTemporary(2)}；超出货位须选择保留。`;
-  if (code === 'C05') {
-    const card = self.hand.find(card => cardKey(card) === selection?.cardId);
-    return `确认后耗1行动、出售3件，获得${card ? getCard(card.definitionId).sellSilver + 2 * game.bookLayers : '牌面卖价'}两。`;
-  }
   if (code === 'C13' && selection) return `确认后耗1行动、出售${goodsTotal(selection.goods)}件，获得${goodsTotal(selection.goods) * 2}两。`;
   if (code === 'C01' && selection?.branch === 'goods') return `确认后耗1行动${extraTemporary(Math.min(2,game.bankGoods[selections[1]?.selection?.goodsId]??0))}；自己取得同种最多2件，对手抽最多2张牌。`;
   if (code === 'M01') return `确认后耗1行动；生效时取得对手1件货物${extraTemporary(1)}；被反制不收货物费，超容量再选保留。`;

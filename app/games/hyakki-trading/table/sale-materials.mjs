@@ -68,7 +68,7 @@ export function paintSaleMaterials(stock, form, hint) {
   }
   for (const row of form.querySelectorAll('.m-form article.hy-material-quantity')) {
     const id = row.dataset.materialGood;
-    const ready = !!hint && hint.canAdd(id, hint.quality);
+    const ready = !!hint && hint.canAdd(id, row.dataset.materialQuality ?? hint.quality);
     row.classList.toggle('m-good-ready', ready);
     const plus = row.querySelector('button:last-of-type');
     if (hint && plus) plus.disabled = !ready;
@@ -86,14 +86,16 @@ export function paintSaleMaterials(stock, form, hint) {
 export function pickSalePiece(tray, slot, hint) {
   if (!hint || slot.disabled) return;
   const { good, quality } = slot.dataset;
-  if (quality !== hint.quality) {
+  const selector = 'article[data-material-good="' + CSS.escape(good) + '"]';
+  let row = tray.querySelector(selector+'[data-material-quality="'+quality+'"]');
+  if (!row && quality !== hint.quality) {
     const tab = [...tray.querySelectorAll('[data-e2-command="quality"]')]
       .find(node => JSON.parse(node.dataset.e2Fields).quality === quality);
     if (!tab || tab.disabled) return;
     tab.click();
   }
   const delta = slot.classList.contains('m-good-picked') ? -1 : 1;
-  const row = tray.querySelector('article[data-material-good="' + CSS.escape(good) + '"]');
+  row ??= tray.querySelector(selector+':not([data-material-quality])');
   const control = [...(row?.querySelectorAll('button') ?? [])].find(node => {
     const data = JSON.parse(node.dataset.e2Fields ?? node.dataset.exFields ?? node.dataset.hyFields ?? '{}');
     return data.delta === delta && data.id === good;

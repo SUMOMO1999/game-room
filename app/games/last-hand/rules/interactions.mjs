@@ -1,4 +1,4 @@
-import { eventCards, answerOptions } from './interaction-cards.mjs';
+import { eventCards, answerOptions, interactionPointMultiplier, interactionPointPool, interactionReward } from './interaction-cards.mjs';
 import { settleEvent } from './interaction-effects.mjs';
 import { demand, note, person, phase, random, shuffle } from './table.mjs';
 
@@ -175,13 +175,20 @@ export function eventView(g, id) {
   const x = g.interaction;
   if (!x) return null;
   const actors = eventActors(g);
+  const offers = x.stage === 'offer' ? [x.offers[0], x.offers[1], null] : [];
+  const pointPool = interactionPointPool(g);
   return {
     role: x.turn ? 'bottom' : 'top',
     turn: x.turn,
+    pointMultiplier: interactionPointMultiplier(g),
     host: currentHost(x),
     hosts: [...x.hosts],
     stage: x.stage,
-    offers: x.stage === 'offer' ? [x.offers[0], x.offers[1], null] : [],
+    offers,
+    ...(pointPool ? {
+      pointPool,
+      pointRewards: Object.fromEntries((x.event ? [x.event] : offers.filter(Boolean)).map(card => [card, interactionReward(g, card)])),
+    } : {}),
     event: x.event,
     blind: x.blind,
     target: x.target,
@@ -219,6 +226,13 @@ export function interactionProblem(g) {
   const x = g.interaction;
   if (g.interactionVersion != null && g.interactionVersion !== 1)
     return '未知战后互动规则';
+  if (g.interactionPointsVersion !== undefined &&
+      (![1, 2].includes(g.interactionPointsVersion) || !g.scoreOnly || g.interactionVersion !== 1))
+    return '未知互动奖分规则';
+  if (g.interactionPointsVersion === 2 &&
+      (!Number.isSafeInteger(g.handPointsTotal) || g.handPointsTotal < 0 ||
+        g.handPointsTotal > g.players.reduce((sum, p) => sum + p.score, 0)))
+    return '累计牌分无效';
   const validCard = (id) =>
     Object.hasOwn(eventCards, id) && (!g.scoreOnly || !eventCards[id].survival);
   const unique = (a) => Array.isArray(a) && new Set(a).size === a.length;
@@ -241,7 +255,8 @@ export function interactionProblem(g) {
   if (g.phase !== 'interact') return x ? '互动与牌桌阶段不一致' : null;
   if (!Array.isArray(g.showdown) || g.showdown.length < 2 ||
       !g.showdown.every(r => r && ids.includes(r.id) && Number.isInteger(r.rank) && r.rank >= 1 &&
-        Array.isArray(r.main) && r.main.length >= 1 && r.main.length <= 5) ||
+        Array.isArray(r.main) && r.main.length >= 1 && r.main.length <= 5 &&
+        (!g.interactionPointsVersion || [r.points, r.total].every(v => Number.isSafeInteger(v) && v >= 0))) ||
       !unique(g.showdown.map(r => r.id))) return '本战亮牌记录无效';
   const seats = handSeats(g);
   if (
@@ -273,6 +288,13 @@ export function interactionProblem(g) {
     !x.results.every((r,i) => validReceipt(r, x.hosts[i]))
   )
     return '战后互动存档损坏';
+  if (g.interactionPointsVersion === 2 &&
+      x.results.some((receipt, turn) => {
+        const earned = receipt.gains.reduce((sum, gain) => sum + gain.points, 0);
+        return receipt.gains.some(gain => gain.points < 0) ||
+          earned > interactionReward(g, receipt.event, turn).limit;
+      }))
+    return '互动奖分超出奖池';
   if (x.stage === 'offer')
     return x.event === null && !x.participants.length && x.target === null
       ? null

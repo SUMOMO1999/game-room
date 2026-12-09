@@ -25,9 +25,12 @@ export function mountNightMarketBackground({ root, settingsDialog } = {}) {
   const legend = document.createElement('legend'); legend.textContent = '桌面背景'; fieldset.append(legend);
   const choices = document.createElement('div'); choices.className = 'nm-background-options';
   const inputs = new Map();
+  const previews = [];
   for (const item of NIGHT_MARKET_BACKGROUNDS) {
     const label = document.createElement('label'); label.className = 'nm-background-option';
-    const preview = document.createElement('img'); preview.src = imageURL(item); preview.alt = ''; preview.draggable = false;
+    const preview = document.createElement('img');
+    preview.fetchPriority = 'low'; preview.alt = ''; preview.draggable = false;
+    previews.push([preview, imageURL(item)]);
     const caption = document.createElement('span');
     const input = document.createElement('input'); input.type = 'radio'; input.name = 'hyakki-table-background'; input.value = item.id;
     input.setAttribute('aria-label', item.name); input.setAttribute('data-nm-background', item.id);
@@ -37,6 +40,14 @@ export function mountNightMarketBackground({ root, settingsDialog } = {}) {
   const status = document.createElement('p'); status.className = 'nm-background-status'; status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   fieldset.append(choices, status); container.append(fieldset);
   settingsDialog.querySelector('.game-settings-body').append(container);
+  const previewObserver = typeof window.MutationObserver === 'function'
+    ? new window.MutationObserver(() => { if (settingsDialog.open) loadPreviews(); }) : null;
+  function loadPreviews() {
+    previewObserver?.disconnect();
+    for (const [preview, url] of previews) preview.src = url;
+  }
+  if (previewObserver && !settingsDialog.open) previewObserver.observe(settingsDialog, { attributes: true, attributeFilter: ['open'] });
+  else loadPreviews();
   let storage = null, canSave = true, disposed = false, generation = 0, pending = null, message = '';
   let selected = NIGHT_MARKET_DEFAULT_BACKGROUND;
   try { storage = window.localStorage; if (!storage?.getItem || !storage?.setItem) canSave = false; }
@@ -102,6 +113,7 @@ export function mountNightMarketBackground({ root, settingsDialog } = {}) {
   const restored = selected; selectInput(restored); root.dataset.nightMarketBackground = restored; choose(restored);
   return { destroy() {
     if (disposed) return; disposed = true; generation++; releaseProbe(); choices.removeEventListener('change', changed);
+    previewObserver?.disconnect();
     container.remove();
     if (previous.value) style.setProperty(property, previous.value, previous.priority); else style.removeProperty(property);
     if (previousDataset === undefined) delete root.dataset.nightMarketBackground; else root.dataset.nightMarketBackground = previousDataset;

@@ -19,6 +19,9 @@
   --m-seat-h: calc(var(--m-seat) * 1.56);
   --m-gap: clamp(8px, 1.25vw, 20px);
   --m-supply: clamp(178px, 17vw, 252px);
+  --m-ui-font: system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --m-action-text: 16px;
+  --m-menu-text: 13px;
 }
 html,
 body {
@@ -76,12 +79,7 @@ body {
   background:
     linear-gradient(180deg, #16211ddc 0%, #16231c35 24%, #21180c42 66%, #151b17ca 100%),
     var(--nm-background-image, url('../../../assets/hyakki-night-market.webp')) center 45% / cover no-repeat;
-  font-family:
-    system-ui,
-    -apple-system,
-    'PingFang SC',
-    'Microsoft YaHei',
-    sans-serif;
+  font-family: var(--m-ui-font);
 }
 #window.merchant-window [role='button'],
 #window.merchant-window button {
@@ -148,9 +146,7 @@ body {
   margin: 0;
   padding: 5px 11px;
   border-radius: 4px;
-  font:
-    17px/1.2 m-ink,
-    serif;
+  font: 17px/1.2 m-ink, serif;
 }
 .m-table-title {
   font:
@@ -813,9 +809,11 @@ body {
   background: linear-gradient(#414a38, #29362b);
   box-shadow: 0 2px 4px #17140f55;
   color: #fff0ce;
-  font:
-    clamp(16px, 1.7vw, 23px) / 1.1 m-ink,
-    serif;
+  font: clamp(16px, 1.7vw, 23px)/1.1 m-ink, serif;
+}
+#window.merchant-window #arena:has(> .merchant-dialog[data-kind="decision"]:not([hidden])) #control > .m-actions > div {
+  font: 600 var(--m-action-text)/1.2 var(--m-ui-font);
+  font-variant-numeric: tabular-nums;
 }
 #window.merchant-window #control > .m-actions > div.m-primary:not([aria-disabled='true']) {
   background: linear-gradient(#ad643d, #834328);
@@ -892,16 +890,6 @@ body {
 .m-bins .m-bin small {
   font-size: 10px;
 }
-.m-read {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  text-align: left;
-}
-.m-read-copy {
-  max-width: 34em;
-  font-size: 14px;
-}
 #window .m-form {
   position: static;
   display: block;
@@ -921,9 +909,6 @@ body {
   max-height: none;
   min-height: 0;
   color: inherit;
-}
-#window .m-form div {
-  display: block;
 }
 #window .m-form button,
 #window .m-form select {
@@ -946,6 +931,282 @@ body {
   display: inline-block;
   width: 62px;
   height: 92px;
+}
+
+/* Keep the originating card beside its choices. The action bar stays on the table. */
+#window.merchant-window .merchant-dialog[data-material-source] > .content-container {
+  width: min(100%, 680px);
+}
+#window.merchant-window .merchant-dialog[data-material-source] .content {
+  display: grid;
+  width: 100%;
+  grid-template-columns: clamp(70px, 9vw, 122px) minmax(0, 1fr);
+  align-content: start;
+  align-items: start;
+  gap: 5px 12px;
+  text-align: left;
+}
+#window .merchant-dialog[data-material-source] .content > :not(.m-decision-source) { grid-column: 2; }
+#window .merchant-dialog[data-material-source] .m-note { margin: 0; }
+#window .merchant-dialog[data-material-source] .m-body { width: 100%; min-width: 0; margin: 0; }
+#window .merchant-dialog[data-material-source] .m-decision-source { grid-column: 1; grid-row: 1 / span 5; }
+#window .m-decision-source.m-sample { width: 100%; height: auto; aspect-ratio: 68/100; }
+#window .merchant-dialog .m-material-choice { gap: 5px; text-align: center; }
+#window .merchant-dialog .m-material-choice.hy-material-good { display: grid; justify-items: center; }
+#window .merchant-dialog .m-material-choice > small { display: block; font-size: 11px; }
+
+/* The imported material controls keep the same groupings as the original workbench. */
+#window .m-form :is(.hy-material-steps,.hy-material-step,.hy-material-options,.hy-exchange-options,.e2-offer-card-pairs) {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+#window .m-form :is(.hy-material-steps:has(> .hy-material-step + .hy-material-step),.e2-offer-card-pairs) {
+  grid-template-columns: repeat(2,minmax(0,1fr));
+}
+#window .m-form .hy-material-step {
+  align-content: start;
+  padding: 5px;
+  border: 1px solid #a18a586b;
+  border-radius: 5px;
+  background: #172c245e;
+}
+#window .m-form :is(.hy-material-options,.hy-exchange-options) {
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,74px),1fr));
+}
+#window .m-form .hy-material-options--quantities,
+#window .m-form .m-material-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,92px),1fr));
+  gap: 5px;
+}
+#window .m-form :is(.hy-material-good,.hy-material-quantity) {
+  display: grid;
+  grid-template-columns: 24px minmax(0,1fr);
+  align-items: center;
+  gap: 2px 4px;
+  min-width: 0;
+  min-height: 38px;
+  padding: 4px;
+  margin: 0;
+  border: 1px solid #96835e;
+  border-radius: 5px;
+  background: #31483b;
+  font-size: 12px;
+  text-align: left;
+}
+#window .m-form :is(.hy-material-good,.hy-material-quantity) > .yousei-good-icon {
+  grid-row: span 2;
+}
+#window .merchant-dialog :is(.m-material-choice,.m-form) .yousei-good-icon {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  vertical-align: middle;
+}
+#window .m-form :is(.hy-material-good,.hy-material-quantity) > small { font-size: 10px; }
+#window .m-form .hy-material-quantity > div {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(30px,1fr) minmax(14px,auto) minmax(30px,1fr);
+  gap: 3px;
+  align-items: center;
+  text-align: center;
+}
+#window .m-form .hy-material-quantity button { box-sizing:border-box; min-width:30px; min-height:30px; margin:0; padding:0; }
+/* Keep the source card and price in view while browsing a mixed-quality stall. */
+@media (max-height: 450px) and (orientation: landscape), (max-width: 650px) and (orientation: portrait) {
+  #window.merchant-window .merchant-dialog[data-material-source] .content:has(.hy-graded-cargo) {
+    grid-template-columns: 44px max-content minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-items: center;
+    gap: 3px 6px;
+    padding: 3px 6px;
+  }
+  #window .merchant-dialog[data-material-source] .content:has(.hy-graded-cargo) > .m-decision-source {
+    grid-column: 1; grid-row: 1 / span 2;
+  }
+  #window .merchant-dialog[data-material-source] .content:has(.hy-graded-cargo) > .m-heading {
+    grid-column: 2; grid-row: 1;
+    font-size: 16px;
+  }
+  #window .merchant-dialog[data-material-source] .content:has(.hy-graded-cargo) > .m-note {
+    grid-column: 3; grid-row: 1;
+    font-size: 12px; line-height: 1.2;
+  }
+  #window .merchant-dialog[data-material-source] .content:has(.hy-graded-cargo) > .m-body {
+    grid-column: 2 / -1; grid-row: 2;
+  }
+  #window .m-form .hy-graded-cargo {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(80px, 1fr);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x;
+    scrollbar-width: thin;
+  }
+}
+#window .m-form :is(.hy-material-good,.hy-material-quantity,.hy-material-branch,.hy-material-exchange)[class~="is-selected"] {
+  border-color: #e4bc72;
+  box-shadow: inset 0 0 0 1px #e4bc72;
+  background: #57462d;
+}
+#window .m-form button:disabled { opacity: .5; }
+#window .m-form :is(.e2-quality,.hy-exchange-source,.hy-material-payment-cards) { display: flex; align-items:center; flex-wrap:wrap; gap:4px; }
+
+#window .m-form :is(.hy-exchange-stage,.hy-payment-materials) {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+#window .m-form .hy-exchange-stage h3 {
+  margin: 0;
+  font: 600 13px/1.2 system-ui, sans-serif;
+}
+#window .m-form :is(.hy-exchange-options,.hy-payment-materials .hy-material-options,.hy-material-payment-cards):empty {
+  display: none;
+}
+#window .m-form [data-exchange-step="from"] .hy-exchange-options {
+  display: flex;
+  padding: 2px 2px 4px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #aa925f transparent;
+  touch-action: pan-x;
+}
+#window .m-form [data-exchange-step="from"] .hy-material-good {
+  flex: 0 0 auto;
+  min-width: 69px;
+  min-height: 44px;
+  padding: 4px 6px;
+}
+#window .m-form [data-exchange-step="from"] .hy-material-good small {
+  color: #f7ddb0;
+  font: 600 12px/1.1 system-ui, sans-serif;
+}
+#window .m-form .hy-material-preview {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto minmax(0,1fr);
+  align-items: stretch;
+  gap: 5px;
+}
+#window .m-form .hy-material-slot {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: 3px;
+  min-width: 0;
+}
+#window .m-form .hy-material-slot > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 26px;
+  font: 600 13px/1.15 system-ui, sans-serif;
+  color: #efd9ae;
+}
+#window .m-form .hy-exchange-back {
+  min-height: 28px;
+  margin: 0;
+  padding: 2px 6px;
+  font: 600 12px/1.15 system-ui, sans-serif;
+  color: #ffebbd;
+}
+#window .m-form .hy-material-piece {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: center;
+  gap: 3px 5px;
+  min-width: 0;
+  min-height: 42px;
+  padding: 3px 5px;
+  border: 1px solid #b39664;
+  border-radius: 4px;
+  background: #394436;
+  color: #fff1cc;
+  font: 13px/1.2 system-ui, sans-serif;
+}
+#window .m-form .hy-material-piece:not(:has(.yousei-good-icon,.hy-payment-card-mark)) {
+  border-style: dashed;
+  background: #212c23;
+  color: #dcca9e;
+}
+#window .m-form .hy-material-piece small {
+  flex: 0 0 100%;
+  font-size: 10px;
+}
+#window .m-form .hy-material-piece b,
+#window .m-form .hy-material-arrow {
+  color: #f4ca79;
+  font-variant-numeric: tabular-nums;
+}
+#window .m-form .hy-material-arrow {
+  align-self: center;
+  padding-top: 20px;
+  font-size: 19px;
+}
+#window .m-form .hy-payment-card-mark {
+  display: block;
+  box-sizing: border-box;
+  width: 23px;
+  height: 32px;
+  flex: none;
+  overflow: hidden;
+  border: 1px solid #a8885c;
+  border-radius: 3px;
+  background: #eedcb3;
+}
+#window .m-form .hy-payment-card-mark img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+@media (max-height:550px) and (orientation:landscape) {
+  #window.merchant-window .merchant-dialog[data-material-source] .content {
+    grid-template-columns: 60px minmax(0,1fr);
+    gap: 3px 7px;
+    padding: 6px 8px;
+  }
+  #window.merchant-window .m-order-choice .e2-order-art { width: min(100%,45px); }
+}
+@media (max-width:650px) and (orientation:portrait) {
+  #window.merchant-window .merchant-dialog[data-material-source] .content {
+    grid-template-columns: 52px minmax(0,1fr);
+    column-gap: 7px;
+    padding: 6px 8px;
+  }
+  #window .merchant-dialog[data-material-source] .content > :is(.m-body,.m-choices,.m-page) { grid-column: 1 / -1; }
+  #window .merchant-dialog[data-material-source] .content > .m-decision-source { grid-row: 1 / span 2; }
+  #window .merchant-dialog[data-material-source] .content:has(:is(.hy-exchange-stage,.hy-payment-materials)) > .m-body {
+    grid-column: 2;
+  }
+  #window .merchant-dialog[data-material-source] .content:has(:is(.hy-exchange-stage,.hy-payment-materials)) > .m-decision-source {
+    grid-row: 1 / span 5;
+  }
+  #window .m-decision-source > .e2-order-face { padding: 3px; }
+  #window .m-decision-source .e2-order-art { width: min(100%,40px); }
+  #window .m-decision-source .e2-order-face > strong { font-size: 11px; }
+  #window .m-form :is(.hy-material-steps:has(> .hy-material-step + .hy-material-step),.e2-offer-card-pairs) {
+    grid-template-columns: minmax(0,1fr);
+  }
+}
+@media (max-height:365px) and (orientation:landscape) {
+  #window.merchant-window .merchant-dialog[data-material-source] .content:has(:is(.hy-exchange-stage,.hy-payment-materials)) {
+    grid-template-columns: 57px minmax(0,1fr);
+    padding-block: 3px;
+  }
+  #window .merchant-dialog[data-material-source] .content:has(:is(.hy-exchange-stage,.hy-payment-materials)) > .m-heading {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  #window .m-form .hy-material-piece { min-height: 35px; }
 }
 @media (max-height: 550px) and (orientation: landscape) {
   :root {
@@ -1017,7 +1278,6 @@ body {
   #window.merchant-window #arena > .merchant-dialog[data-kind='opening'],
   #window.merchant-window #arena > .merchant-dialog[data-kind='market'],
   #window.merchant-window #arena > .merchant-dialog[data-kind='stock'],
-  #window.merchant-window #arena > .merchant-dialog[data-kind='reader'],
   #window.merchant-window #arena > .merchant-dialog[data-kind='waiting'],
   #window.merchant-window #arena > .merchant-dialog[data-kind='spread'] {
     top: 38px !important;
@@ -1051,12 +1311,6 @@ body {
   .m-receipt {
     bottom: calc(var(--m-hand) + 49px);
     font-size: 11px;
-  }
-  .m-read .m-sample {
-    min-width: var(--m-card);
-  }
-  .m-read-copy {
-    font-size: 12px;
   }
   .m-choices {
     gap: 4px;
@@ -1164,15 +1418,6 @@ body {
   .m-market-grid {
     grid-template-columns: repeat(2, minmax(90px, 1fr));
   }
-  .m-read {
-    gap: 6px;
-  }
-  .m-read .m-sample {
-    min-width: 60px;
-  }
-  .m-read-copy {
-    font-size: 12px;
-  }
   .m-receipt {
     bottom: calc(var(--m-hand) + 114px);
   }
@@ -1254,10 +1499,10 @@ body {
   }
 }
 
-.m-spread > .m-choice:first-child {
+.m-spread > :is(.m-choice, .m-auction-good):first-child {
   margin-inline-start: auto;
 }
-.m-spread > .m-choice:last-child {
+.m-spread > :is(.m-choice, .m-auction-good):last-child {
   margin-inline-end: auto;
 }
 #window.merchant-window #arena > .m-card.m-played {
@@ -1610,6 +1855,25 @@ body,
 #window.merchant-window #arena > .merchant-dialog[data-kind='auction'] {
   container: merchant-bid / size;
 }
+.m-auction-good {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: clamp(2px, 0.5vmin, 6px);
+  padding: clamp(2px, 0.6vmin, 6px);
+  border: 1px solid #a88f60;
+  border-radius: 4px;
+  background: #f1e4c4;
+  color: #332c20;
+  font: 600 clamp(12px, 2vmin, 17px)/1.2 system-ui, sans-serif;
+  text-shadow: none;
+  white-space: nowrap;
+}
+.m-auction-good .m-good-icon {
+  width: clamp(19px, 4vmin, 36px);
+  height: clamp(19px, 4vmin, 36px);
+  object-fit: contain;
+}
 /* A shallow table can fit hand-sized lots alongside the auction text. */
 @container merchant-bid (max-height: 254px) and (min-aspect-ratio: 2) {
   #window.merchant-window .merchant-dialog[data-kind='auction'] .content {
@@ -1777,5 +2041,174 @@ body,
   }
   #window.merchant-window #arena:has(.merchant-dialog[data-kind='auction']) #control .m-actions > div {
     padding-inline: 7px;
+  }
+}
+/* A bidder's price field shares the title row where stacking it would crop the card footers. */
+@container merchant-bid (min-height: 255px) and (max-height: 300px) and (min-aspect-ratio: 2) {
+  #window.merchant-window .merchant-dialog[data-kind='auction'] .content:has(.m-card-choice):has(.m-bid-price) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 1px 8px;
+  }
+  .merchant-dialog[data-kind='auction'] .content:has(.m-card-choice) > .m-body {
+    grid-area: 1 / 2 / 3 / 3;
+    margin: 0;
+  }
+  .merchant-dialog[data-kind='auction'] .content:has(.m-card-choice) > :is(.m-spread, .m-page) {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 375px) and (orientation: portrait) {
+  #window.merchant-window #arena[data-supply]:has(> .merchant-dialog[data-kind='auction']) > #control {
+    left: var(--m-gap);
+    right: var(--m-gap);
+  }
+  @container merchant-bid (max-height: 210px) {
+    #window.merchant-window .merchant-dialog[data-kind='auction'] > .content-container:has(.m-card-choice) {
+      width: 100%;
+    }
+    #window.merchant-window .merchant-dialog[data-kind='auction'] .content:has(.m-card-choice) {
+      display: grid;
+      width: 100%;
+      grid-template-columns: minmax(0, 29%) minmax(0, 1fr);
+      gap: 1px 3px;
+      align-items: center;
+      padding: 4px;
+    }
+    #window.merchant-window .merchant-dialog[data-kind='auction'] .content:has(.m-card-choice) > .m-heading {
+      grid-area: 1 / 1;
+      align-self: end;
+      margin: 0;
+      font-size: 15px;
+    }
+    #window.merchant-window .merchant-dialog[data-kind='auction'] .content:has(.m-card-choice) > .m-note {
+      grid-area: 2 / 1;
+      margin: 0;
+      font-size: 12px;
+    }
+    #window.merchant-window .merchant-dialog[data-kind='auction'] .content:has(.m-card-choice) > .m-body {
+      grid-area: 3 / 1;
+      align-self: start;
+      margin: 0;
+    }
+    #window.merchant-window .merchant-dialog[data-kind='auction'] .content:has(.m-card-choice) .m-bid-price {
+      max-width: 100%;
+      flex-wrap: wrap;
+      gap: 2px;
+      font-size: 12px;
+    }
+    #window.merchant-window .merchant-dialog[data-kind='auction'] .content:has(.m-card-choice) .m-bid-price input {
+      box-sizing: border-box;
+      width: 4em;
+    }
+    #window.merchant-window .merchant-dialog[data-kind='auction'] .m-spread:has(.m-card-choice) {
+      grid-area: 1 / 2 / 4 / 3;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      /* WebKit can retain the smaller landscape track after rotating with the price field focused. */
+      min-height: calc(min(var(--m-hand), 100cqh - 10px) + 2px);
+      align-items: center;
+      justify-items: center;
+      gap: 3px;
+      padding: 1px;
+      margin: 0;
+    }
+    #window.merchant-window .merchant-dialog[data-kind='auction'] .m-choice.m-card-choice {
+      width: min(var(--m-card), calc((100cqh - 10px) / 1.48));
+      height: auto;
+      aspect-ratio: 1 / 1.48;
+      min-width: 0;
+      max-width: 100%;
+      margin: 0;
+    }
+  }
+}
+/* The auction already has separate minus and plus controls. */
+#window.merchant-window .m-bid-price input[type='number'] {
+  appearance: textfield;
+}
+#window.merchant-window .m-bid-price input::-webkit-inner-spin-button,
+#window.merchant-window .m-bid-price input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+#window.merchant-window #system .m-turn-summary {
+  grid-area: 1 / 1;
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+#window.merchant-window #system .m-turn-summary .m-turn-info {
+  width: auto;
+  min-width: 0;
+}
+#window.merchant-window .m-turn-steps {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid #f6d994;
+  border-radius: 4px;
+  background: #f1d48e;
+  color: #302514;
+  font: 600 12px/1.1 var(--m-ui-font);
+  font-variant-numeric: tabular-nums;
+  text-shadow: none;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.m-turn-steps strong { font-size: 18px; }
+.m-turn-steps small { font-size: 12px; }
+.m-turn-steps .m-step-short { display: none; }
+#window.merchant-window .m-turn-steps[data-low] {
+  background: #ffd3af;
+  border-color: #edaa70;
+  color: #4d2816;
+}
+@media (max-width: 900px), (max-height: 550px) {
+  #window.merchant-window #system .m-turn-summary { gap: 3px; }
+  #window.merchant-window .m-turn-steps { gap: 2px; padding: 1px 4px; font-size: 11px; }
+  .m-turn-steps strong { font-size: 15px; }
+  .m-turn-steps :is(.m-step-label, .m-step-total) { display: none; }
+  .m-turn-steps .m-step-short { display: inline; }
+}
+@media (max-width: 375px) and (orientation: portrait), (max-width: 650px) and (orientation: landscape) {
+  #window.merchant-window #system .m-turn-summary:has(.m-turn-steps:not([hidden])) > .m-turn-info {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@media (max-width: 375px) and (orientation: portrait), (max-width: 650px) and (orientation: landscape) {
+  body:has(.m-room-toolbar .room-voice-compact-join) #window.merchant-friends #system
+    .m-turn-bar:has(.m-turn-steps:not([hidden])) {
+    grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: 2px;
+  }
+  body:has(.m-room-toolbar .room-voice-compact-join) #window.merchant-friends #system
+    .m-turn-bar:has(.m-turn-steps:not([hidden])) .m-turn-goal {
+    display: grid;
+    justify-items: center;
+    justify-self: center;
+    font: 600 10px/1 var(--m-ui-font);
+  }
+  body:has(.m-room-toolbar .room-voice-compact-join) #window.merchant-friends .m-turn-steps {
+    gap: 1px;
+    padding-inline: 2px;
+  }
+}
+@media (max-width: 375px) and (orientation: portrait) {
+  body:has(.m-room-toolbar .room-voice-compact-join) #window.merchant-friends #system
+    .m-turn-bar:has(.m-turn-steps:not([hidden])) {
+    width: calc(100vw - var(--m-room-tools, 224px) - 12px);
   }
 }

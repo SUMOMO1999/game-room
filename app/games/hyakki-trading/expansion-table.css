@@ -648,12 +648,26 @@
 #hy-task-materials .e2-orders--live>button{min-width:0;min-height:44px;padding:3px}
 #hy-task-materials .e2-orders--live .e2-order-face{height:100%;box-sizing:border-box;gap:3px;padding:clamp(4px,.7vw,8px);line-height:1.25}
 .e2-orders--live>button.is-selected{outline:2px solid #e9c487;outline-offset:-2px}
-.e2-order-face{display:grid;grid-template-rows:auto 1fr auto;align-items:center;gap:5px;padding:8px;color:#38291c;background:#f0e2be;border:1px solid #986945;border-radius:5px;text-align:center}
-.e2-order-face>strong{line-height:1.18}
+.e2-order-face{display:grid;justify-items:center;align-content:start;gap:5px;min-width:0;box-sizing:border-box;padding:7px;color:#38291c;background:#f0e2be;border:1px solid #a96851;border-radius:5px;text-align:center;text-shadow:none}
+.e2-order-face>strong{color:inherit;line-height:1.18;white-space:normal}
+.e2-order-art{position:relative;display:block;width:min(100%,84px);aspect-ratio:1;background:#e9cca0 url("../../assets/hyakki/night-illustrations/order-themes.jpg") no-repeat;background-size:300% 200%;border-radius:3px;box-shadow:0 0 0 1px #94543c60}
+.e2-order-art[data-order-art=military]{background-position:0 0}
+.e2-order-art[data-order-art=foreign]{background-position:50% 0}
+.e2-order-art[data-order-art=curiosity]{background-position:100% 0}
+.e2-order-art[data-order-art=spirit]{background-position:0 100%}
+.e2-order-art[data-order-art=arts]{background-position:50% 100%}
+.e2-order-art[data-order-art=material]{background-position:100% 100%}
+.e2-order-art>small{position:absolute;top:2px;left:2px;padding:1px 2px;border-radius:2px;background:#883d30;color:#fff0d4;font:600 9px/1.1 system-ui,sans-serif}
 .e2-order-recipe{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:3px;font-size:11px;line-height:1.1}
 .hy-source-description>.e2-order-recipe{justify-content:flex-start;color:#f1e1bb}
 .e2-order-unit{display:grid;justify-items:center;gap:2px;white-space:nowrap}
 .e2-order-category{display:grid;place-items:center;box-sizing:border-box;width:18px;height:18px;border:1px solid #9b7a50;border-radius:50%;color:#3d2f24;background:#e5cca0}
+.e2-order-category[data-category=military]{background:#cdcddb;border-color:#77819a}
+.e2-order-category[data-category=foreign]{background:#edc3a3;border-color:#af764b}
+.e2-order-category[data-category=curiosity]{background:#e1cadb;border-color:#98758f}
+.e2-order-category[data-category=spirit]{background:#cedcb4;border-color:#768043}
+.e2-order-category[data-category=arts]{background:#bed9d7;border-color:#648983}
+.e2-order-category[data-category=material]{background:#e7d4b1;border-color:#9b7951}
 .e2-order-category[data-category="other"]{border-style:dashed;background:#f4e4c1}
 .e2-order-unit b,.e2-order-bulk b{font-size:13px}
 .e2-order-bulk{flex-direction:column;gap:2px}
@@ -661,6 +675,20 @@
 .e2-order-alternatives .yousei-good-icon{width:19px;height:19px;flex:0 0 19px}
 .e2-order-reward{font-size:10px;color:#623c21;white-space:nowrap}
 .e2-order-reward>b{font-size:18px}
+.e2-order-face--compact{grid-template-columns:32px minmax(0,1fr) auto;grid-template-areas:"art name prize" "art recipe prize";align-content:center;align-items:center;justify-items:start;gap:3px 6px;padding:4px;border:0;background:transparent;color:inherit;text-align:left}
+.e2-order-face--compact>.e2-order-art{grid-area:art;width:32px}
+.e2-order-face--compact>.e2-order-art>small{display:none}
+.e2-order-face--compact>strong{grid-area:name}
+.e2-order-face--compact>.e2-order-recipe{grid-area:recipe;justify-content:flex-start}
+.e2-order-face--compact .e2-order-unit{display:flex;align-items:center}
+.e2-order-face--compact .e2-order-category{width:16px;height:16px}
+.e2-order-face--compact .e2-order-bulk{flex-direction:row}
+.e2-order-face--compact .e2-order-alternatives .yousei-good-icon{width:16px;height:16px;flex-basis:16px}
+.e2-order-face--compact .e2-order-unit b,.e2-order-face--compact .e2-order-bulk b{font-size:11px}
+.e2-order-face--compact>.e2-order-reward{grid-area:prize;color:#f0cd85}
+.e2-order-face--compact .e2-order-reward>b{font-size:15px}
+.e2-order-detail{display:grid;grid-template-columns:minmax(84px,128px) minmax(0,1fr);align-items:start;gap:12px}
+.e2-order-detail p:first-child{margin-top:0}
 #yg-scene-content .hy-decision-heading .hy-inline-secondary:has(>[data-e2-command="order-read"]){display:flex}
 .e2-offer-card>button[data-e2-command]{background:none;padding:0}
 .e2-offer-card>button[data-e2-command].is-selected{outline:2px solid #e9c487}
@@ -676,6 +704,8 @@
 .e2-offer-terms>div>div{display:flex;align-items:center;flex-wrap:wrap;gap:3px;min-width:0}
 .e2-asset{display:inline-flex;align-items:center;gap:2px;padding:1px 4px;border-radius:4px;background:#c9ac681e}
 .e2-asset .yousei-good-icon{width:20px;height:20px}
+.e2-hand-token{display:inline-block;flex:none;width:10px;height:14px;border:1px solid currentColor;border-radius:2px;background:#e7d4a4;color:#87714a}
+.e2-table-hand-note{display:none}
 .e2-offer-controls{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-bottom:6px}
 .e2-offer-switches{display:flex;flex-wrap:wrap;gap:6px}
 .e2-next-note{color:#fff2d6}

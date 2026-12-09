@@ -1,4 +1,4 @@
-import { accountState, loadAccount, loginHref } from './account-client.mjs';
+import { accountState, loadAccount, loginHref, onAccountChange } from './account-client.mjs';
 import { entryBase, gamePath } from './entry-path.mjs';
 import { mountRoomVoiceControls } from './platform/room-voice-controls.mjs';
 import { decodeOptions, mergeOptions, readOptions, writeOptions } from './noname-options-store.mjs';
@@ -144,6 +144,17 @@ function notice(text, canRetry = true) {
   byId('retry').hidden = !canRetry;
   byId('notice').hidden = false;
 }
+function endPlayerSession() {
+  clearVoiceIntent();
+  disconnect();
+  notice('棋牌室登录已结束。');
+}
+onAccountChange(account => {
+  if (!owner) return;
+  if (account.authenticated ? account.userKey !== owner : ['anonymous', 'verified'].includes(account.verification)) {
+    endPlayerSession();
+  }
+});
 async function start() {
   replacedWindow = false;
   disconnect();
@@ -157,10 +168,10 @@ async function start() {
       location.replace(loginHref('/noname.html'));
       return;
     }
+    owner = account.userKey;
     const [launch, scope] = await Promise.all([request('launch'), gamePreferenceKey(account.userKey)]);
     if (version !== generation) return;
     origin = new URL(launch.gameOrigin).origin;
-    owner = account.userKey;
     nicknameScope = scope;
     if (launch.returnToRoom) {
       try { wantedVoiceRoom = sessionStorage.getItem('noname.voice.' + scope); } catch {}
@@ -189,9 +200,7 @@ async function verifyPlayer(version) {
   if (version !== generation) return false;
   if (current.authenticated && current.userKey === owner) return true;
   if (current.failureStatus === 503) return false;
-  clearVoiceIntent();
-  disconnect();
-  notice('棋牌室登录已结束。');
+  endPlayerSession();
   return false;
 }
 function watchSeat(version) {

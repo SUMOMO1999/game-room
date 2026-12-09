@@ -26,7 +26,6 @@ export function createNonameHttp({ bridge, gameOrigin, sessions, voice, readJson
     if (streams.size >= 1600) throw new RoomError(429, 'NONAME_BUSY', '联机大厅暂时繁忙。');
     const abort = new AbortController();
     let current = null, unsubscribe = null, checking = false, timer;
-    let offeredVoice = false;
     const send = (name, value) => {
       if (!res.destroyed && !res.writableEnded) {
         if (!res.write('event: ' + name + '\ndata: ' + JSON.stringify(value) + '\n\n')) close();
@@ -52,8 +51,9 @@ export function createNonameHttp({ bridge, gameOrigin, sessions, voice, readJson
         current = next;
         unsubscribe = current && voice ? voice.subscribe(current, packet => send('voice', packet), () => close(true)) : null;
       }
-      offeredVoice = Boolean(next && voice?.ready);
-      send('seat', { roomId: next?.roomId ?? null, voice: offeredVoice });
+      // Voice availability describes the seat's feature. The join endpoint
+      // reports temporary worker outages without removing its controls.
+      send('seat', { roomId: next?.roomId ?? null, voice: Boolean(next && voice) });
     }
     // Renew the short media lease only after rechecking the original login.
     async function keepAlive() {
@@ -66,7 +66,6 @@ export function createNonameHttp({ bridge, gameOrigin, sessions, voice, readJson
         await context.wait(() => sessions.assertCurrent(fresh, { context }));
         context.assert();
         if (current && voice) voice.renew(seatFor(fresh, clientId));
-        if (current && offeredVoice !== Boolean(voice?.ready)) update();
         if (!res.write(': online\n\n')) close();
       } catch { close(true); }
       finally { checking = false; context.dispose(); }

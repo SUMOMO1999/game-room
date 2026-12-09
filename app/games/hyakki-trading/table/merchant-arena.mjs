@@ -11,12 +11,12 @@ import {
   nativeInputs,
   decisionSurface
 } from './pieces.mjs';
-import { merchantDecision, targetCommands, equipmentCommands, supplyCommands, orderCommands } from './merchant-choices.mjs';
+import { merchantDecision, targetCommands, equipmentCommands, supplyCommands, orderCommands, exchangeHandCommands } from './merchant-choices.mjs';
 import { market, publicMarket, opponentPager, opponentStall, seatDetails, bins } from './stock.mjs';
 import { saleMaterials, paintSaleMaterials, pickSalePiece } from './sale-materials.mjs';
 import { practiceBook, editionName, allModules } from './practice-book.mjs';
-import { getCard, getRole } from '../presentation-content.mjs';
-import { cardKey } from '../game-ui-model.mjs';
+import { getCard, getGood, getRole } from '../presentation-content.mjs';
+import { cardKey, turnOrder } from '../game-ui-model.mjs';
 function nav(key, label, handler, right = false) {
   const el = ui.create.system(label, handler, right);
   el.dataset.nav = key;
@@ -30,7 +30,7 @@ function nav(key, label, handler, right = false) {
   };
   return el;
 }
-export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDraft, publicEventText, readyOrders, inOrderDraft, saleDraft, inspectDiscard, invite, showMembers, showTurnOrder }) {
+export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDraft, readCard, publicEventText, readyOrders, inOrderDraft, saleDraft, inspectDiscard, invite, showMembers, showTurnOrder }) {
   const by = (id) => document.getElementById(id);
   const local = (selector) => root.querySelector(selector);
   const native = decisionSurface();
@@ -90,16 +90,18 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
     draw();
   }
   function read(id) {
-    if (id) {
-      panel = { kind: 'read', id, back: panel?.kind === 'read' ? panel.back : panel };
-      draw();
-    }
+    if (id) readCard({ definitionId: id });
   }
   function sourceCard(id) {
     return local('#yg-hand [data-entity-id="' + CSS.escape(id) + '"]');
   }
   function pickCard(id) {
-    if (!usable()) return;
+    if (!usable() || room.phase !== 'playing') return;
+    if (!panel && exchangeHandSources.size) {
+      exchangeHandSources.get(id)?.click();
+      return;
+    }
+    if ((g().pending?.actorId ?? g().turnPlayerId) !== room.selfId) return;
     panel = null;
     const node = sourceCard(id);
     (node?.querySelector('button') ?? node)?.click();
@@ -119,6 +121,7 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
   }
   let supplySources = new Map();
   let orderSources = new Map();
+  let exchangeHandSources = new Map();
   let availableOrders = new Map();
   let deliverable = new Set(), saleHint = null;
   const orderSpace = matchMedia('(min-width: 651px) and (min-height: 651px)');
@@ -151,7 +154,18 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
     else open('stock', room.selfId);
   };
   const clock = tag('span', 'm-turn-clock'),
-    status = tag('span', 'm-turn-info');
+    status = tag('span', 'm-turn-info'),
+    goal = tag('span', 'm-turn-goal');
+  const goalAmount = tag('span');
+  goal.append(goalAmount, tag('span', '', '收市'));
+  const turnSummary = tag('span', 'm-turn-summary');
+  const steps = tag('output', 'm-turn-steps');
+  const stepsLeft = tag('strong');
+  const stepsTotal = tag('small', 'm-step-total');
+  steps.hidden = true;
+  steps.append(tag('span', 'm-step-label', '我的步数'), tag('span', 'm-step-short', '剩'),
+    stepsLeft, stepsTotal, tag('span', 'm-step-short', '步'));
+  turnSummary.append(status, steps);
   const label = tag('button', 'm-table-title');
   label.type = 'button';
   label.dataset.nav = 'book';
@@ -159,18 +173,46 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
   const edition = tag('small', 'm-edition');
   label.append(tag('span', '', '幽街商人'), edition);
   const turnBar = tag('header', 'm-turn-bar');
-  turnBar.append(status, clock);
+  turnBar.append(turnSummary, goal, clock);
   ui.system1.after(turnBar);
   ui.system1.prepend(label);
   const membersButton = nav('members', '商铺', () => showMembers());
   if (!practice) ui.window.classList.add('merchant-friends');
   const inviteButton = practice ? null : tag('button', 'room-toolbar-action', '邀请');
+  const toolbar = practice ? null : local('.room-toolbar');
+  const readyHeader = toolbar?.parentElement;
   const turnButton = tag('button', 'm-order-button');
   turnButton.type = 'button';
-  turnButton.setAttribute('aria-label', '查看出手顺序');
-  status.replaceWith(turnButton);
-  turnButton.append(status);
+  const orderLabel = tag('span', 'm-order-label', '顺序');
+  const sequence = tag('span', 'm-turn-sequence');
+  const nextSeat = tag('span', 'm-turn-next');
+  nextSeat.setAttribute('aria-hidden', 'true');
+  turnButton.append(orderLabel, sequence, nextSeat);
+  turnBar.append(turnButton);
   turnButton.onclick = showTurnOrder;
+  turnButton.hidden = true;
+  let seatOrderKey;
+  function paintTurnOrder(data) {
+    const ordered = turnOrder(data);
+    const current = ordered.findIndex(player => player.id === data?.turnPlayerId);
+    const roster = ordered.map(({id}) => [id, name(id)]);
+    const key = JSON.stringify([roster, current]);
+    if (seatOrderKey === key) return;
+    seatOrderKey = key;
+    turnButton.hidden = !ordered.length;
+    const next = current >= 0 ? (current + 1) % ordered.length : 0;
+    const names = roster.map(([, label]) => label);
+    turnButton.setAttribute('aria-label', '查看出手顺序，' + names.join('、'));
+    turnButton.title = names.join(' → ') + (current >= 0 ? '。下一位 ' + names[next] : '');
+    nextSeat.textContent = current >= 0 ? '→ ' + names[next] : '';
+    sequence.replaceChildren(...roster.map(([id, label], index) => {
+      const item = tag('span', 'm-turn-seat');
+      item.append(tag('span', 'm-turn-name', label));
+      item.dataset.player = id;
+      if (index === current) item.setAttribute('aria-current', 'true');
+      return item;
+    }));
+  }
   const marketButton = nav('market', '货栈', () => g()?.bankGoods && open('market'));
   nav('history', '账簿', () => {
     close();
@@ -188,13 +230,13 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
   if (practice) nav('exit', '离开', () => by('yg-exit')?.click(), true);
   else {
     // Keep these controls in the room root so chat, media and the existing exit handlers own every click.
-    const toolbar = local('.room-toolbar');
     toolbar.classList.add('m-room-toolbar');
     inviteButton.type = 'button';
     inviteButton.dataset.nav = 'invite';
     inviteButton.onclick = invite;
     toolbar.prepend(inviteButton);
     const sizeToolbar = () => {
+      if (root.classList.contains('hy-ready-room')) return;
       const width = Math.ceil(toolbar.getBoundingClientRect().width) + 'px';
       ui.system2.style.width = width;
       ui.window.style.setProperty('--m-room-tools', width);
@@ -203,6 +245,19 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
     toolbarSize.observe(toolbar);
     events.signal.addEventListener('abort', () => toolbarSize.disconnect(), {once:true});
     root.append(toolbar);
+  }
+  function showReadyRoom(ready) {
+    if (!toolbar || root.classList.contains('hy-ready-room') === ready) return;
+    root.classList.toggle('hy-ready-room', ready);
+    toolbar.classList.toggle('m-room-toolbar', !ready);
+    inviteButton.hidden = ready;
+    // Move the existing toolbar so its room handlers, voice state and chat stay attached.
+    (ready ? readyHeader : root).append(toolbar);
+    ui.window.hidden = ready;
+    if (ready) {
+      panel = null;
+      native.draw({});
+    }
   }
   const ballot = by('hy-room-control');
   if (ballot) root.append(ballot);
@@ -252,29 +307,6 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
   const closeAction = () => action('back', '回牌桌', close);
   const roleSource = () => local('[data-ex-command="role"]');
   function inspectModel() {
-    if (panel.kind === 'read') {
-      const face = getCard(panel.id, g()?.configuration);
-      const body = tag('section', 'm-read');
-      const card = tag('span', 'm-sample');
-      printCard(card, face.id, g()?.configuration);
-      body.append(card);
-      const copy = tag('section', 'm-read-copy');
-      for (const line of [face.summary, ...(face.details ?? []), face.example].filter(Boolean))
-        copy.append(tag('p', '', line));
-      body.append(copy);
-      return {
-        kind: 'reader',
-        heading: face.name,
-        body,
-        bodyKey: 'read/' + face.id,
-        actions: [
-          action('back', '收起', () => {
-            panel = panel.back ?? null;
-            draw();
-          })
-        ]
-      };
-    }
     if (panel.kind === 'end')
       return {
         kind: 'confirm',
@@ -332,7 +364,7 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
     }
     if (!data || room.phase === 'waiting') {
       const box = local('#yg-scene-content');
-      const model = merchantDecision({ root, room, flags, resetDraft, supplySources, orderSources });
+      const model = merchantDecision({ root, room, flags, resetDraft, supplySources, orderSources, exchangeHandSources });
       return {
         ...model,
         kind: 'waiting',
@@ -442,7 +474,12 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
         note: p.auction.highestBidderId
           ? name(p.auction.highestBidderId) + '已出 ' + p.auction.highestBid + ' 两'
           : '尚未有人出价',
-        choices: (p.pool ?? []).map((c) => ({
+        choices: p.auction.kind === 'goods' ? Object.entries(p.goods)
+          .filter(([, count]) => count > 0)
+          .map(([id, count]) => {
+            const good = getGood(id);
+            return { key: 'lot/' + id, label: good.name + ' ×' + count, lotGood: good, count };
+          }) : (p.pool ?? []).map((c) => ({
           ...action(cardKey(c), getCard(c.definitionId).name, () => read(c.definitionId)),
           card: c.definitionId,
           config: data.configuration,
@@ -484,12 +521,12 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
     }
     if (!ownTurn() && !p && !flags.draft && !flags.routeTask && room.phase === 'playing')
       return { kind: 'idle', heading: '', actions: [] };
-    return merchantDecision({ root, room, flags, resetDraft, supplySources, orderSources });
+    return merchantDecision({ root, room, flags, resetDraft, supplySources, orderSources, exchangeHandSources });
   }
   let pocketKey = '',
     idsKey = '';
   function draw() {
-    if (!room) return;
+    if (!room || root.classList.contains('hy-ready-room')) return;
     const data = g(),
       roster = room.players ?? [];
     const index = roster.findIndex((p) => p.id === room.selfId);
@@ -533,7 +570,10 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
       };
     });
     peerPager.update(seats?.slice(1) ?? [], actor, !!panel);
-    if (seats?.length) handCards((mine()?.hand ?? []).filter(card => sourceCard(cardKey(card))), data?.configuration, sourceCard, pickCard);
+    const hand = mine()?.hand ?? [];
+    exchangeHandSources = !panel && flags.routeTask ? exchangeHandCommands(by('hy-task-materials'), hand) : new Map();
+    const handSource = id => exchangeHandSources.get(id) ?? sourceCard(id);
+    if (seats?.length) handCards(hand.filter(card => handSource(cardKey(card))), data?.configuration, handSource, pickCard);
     const showStock = !!mine()?.goods;
     supplySources = !panel && usable() ? supplyCommands(root, room) : new Map();
     availableOrders = usable() ? orderCommands(by('hy-task-materials'), data?.pending) : new Map();
@@ -551,7 +591,11 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
     }
     membersButton.title = room.players.length + ' 位玩家 · ' + (room.spectators?.length ?? 0) + ' 位观众';
     if (inviteButton) inviteButton.setAttribute('aria-label', '复制房间邀请');
-    turnButton.disabled = by('hy-settings-turn-order')?.hidden ?? true;
+    paintTurnOrder(data);
+    const closingTarget = configuration()?.closingTarget ?? 60;
+    goal.hidden = !data;
+    goalAmount.textContent = closingTarget + ' 两';
+    goal.title = '达到' + closingTarget + '两触发收市，结算时银两最多者获胜';
     const editionLabel = editionName(configuration());
     edition.textContent = (practice ? '本机练习 · ' : '') + editionLabel + ' · 牌册';
     label.setAttribute('aria-label', editionLabel + ' · 本局牌册');
@@ -586,6 +630,16 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
     else if (room.phase === 'finished') stage = '收市';
     else if (!data) stage = '准备';
     else if (data.pending?.auction && data.pending.stage === 'bidding') stage = '竞价';
+    // A response can belong to a different player while the turn owner's action budget stays active.
+    steps.hidden = spectator || !data || data.turnPlayerId !== room.selfId || !!data.opening ||
+      !['playing', 'paused'].includes(room.phase) || !Number.isInteger(data.remainingActions) || !Number.isInteger(data.actionLimit);
+    if (!steps.hidden) {
+      stepsLeft.textContent = String(data.remainingActions);
+      stepsTotal.textContent = '/' + data.actionLimit;
+      steps.title = '我的回合剩 ' + data.remainingActions + ' 步，共 ' + data.actionLimit + ' 步';
+      steps.setAttribute('aria-label', steps.title);
+      steps.toggleAttribute('data-low', data.remainingActions <= 1);
+    }
     status.textContent = data?.opening
       ? '开市选角'
       : data?.turnNumber && room.phase !== 'finished'
@@ -594,26 +648,28 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
           ' 手　' +
           (actor === room.selfId ? '轮到你' : name(actor)) +
           ' · ' +
-          stage +
-          (ownTurn() ? '　余 ' + data.remainingActions + '／共 ' + data.actionLimit + ' 步' : '')
+          stage
         : stage;
     if (data?.pending && room.phase === 'playing' && !data.opening) {
       const p = data.pending;
       const verb = p.auction ? '出价' : p.response ? '回应' : p.choice?.kind?.includes('good') ? '选货' : p.kind === 'peek' ? '看牌' : '选择';
       status.textContent = (actor === room.selfId ? '等你' : name(actor) + ' · ') + verb;
     } else if (room.phase === 'paused') status.textContent = '夜市暂停';
+    status.dataset.brief = room.phase === 'paused' ? '暂停' : data?.opening ? '选角' :
+      room.phase === 'finished' ? '收市' : actor === room.selfId ? '轮你' : actor ? name(actor) : stage;
+    status.title = status.textContent;
     document.body.dataset.stage = data?.stage ?? room.phase;
     ui.arena.dataset.phase = room.phase;
     const model = currentModel();
     if (saleHint) model.primary = model.actions?.find(item => /^(submit|quality-confirm|trade-confirm|native-confirm)-/.test(item.key))?.key;
     if (model.preview && !model.body) {
-      const card = tag('button', 'm-sample');
+      const card = tag('span', 'm-sample');
+      card.tabIndex = 0;
       printCard(card, model.preview, data?.configuration);
-      card.onclick = () => read(model.preview);
       model.body = card;
       model.bodyKey = 'preview/' + model.preview;
     }
-    const inspecting = practice && ['reader', 'market', 'stock', 'spread'].includes(model.kind) && !!panel;
+    const inspecting = practice && ['market', 'stock', 'spread'].includes(model.kind) && !!panel;
     if (document.body.hasAttribute('data-merchant-reading') !== inspecting) {
       document.body.toggleAttribute('data-merchant-reading', inspecting);
       window.dispatchEvent(new Event('merchant-reading'));
@@ -660,7 +716,7 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
     }
     room = next;
     flags = options;
-    ui.window.hidden = false;
+    ui.window.hidden = root.classList.contains('hy-ready-room');
     draw();
     if (fullEntry && data) {
       fullEntry = false;
@@ -689,6 +745,7 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
     panel = null;
     room = null;
     book.close();
+    showReadyRoom(false);
     ui.window.hidden = true;
     supply.update(null);
     for (const seat of seats ?? []) seat.merchantStall?.update(null);
@@ -706,10 +763,11 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
   };
   function readTarget(el) {
     if (el.closest('.m-peer-stall')) return null;
-    const node = el.closest('[data-read],[data-face],.player[data-seat]');
+    const node = el.closest('[data-read],[data-face],[data-card-id],.player[data-seat]');
     return (
       node?.dataset.read ??
       node?.dataset.face ??
+      node?.dataset.cardId ??
       g()?.players.find((p) => p.id === node?.dataset.seat)?.roleId
     );
   }
@@ -719,6 +777,13 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
       e.preventDefault();
       read(id);
     }
+  });
+  listen(ui.window, 'keydown', (event) => {
+    if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+    const id = readTarget(event.target);
+    if (!id) return;
+    event.preventDefault();
+    read(id);
   });
   listen(
     ui.window,
@@ -775,15 +840,19 @@ export function mountMerchantDesk({ root, practice, dispatch, openRoute, resetDr
   const resized = new ResizeObserver(() => {
     if (game.me) ui.updatehl();
     reserveActions();
+    const inset = stock.hidden ? 0 : Math.ceil(ui.arena.getBoundingClientRect().bottom - stock.getBoundingClientRect().top);
+    ui.arena.style.setProperty('--m-pocket-inset', inset + 'px');
   });
   resized.observe(ui.arena);
   resized.observe(ui.control);
+  resized.observe(stock);
   const shelfSize = new ResizeObserver(() => {
     ui.arena.style.setProperty('--m-supply-height', supply.node.offsetHeight + 'px');
   });
   shelfSize.observe(supply.node);
   return {
     update,
+    showReadyRoom,
     showSettlement,
     openBook,
     notice,

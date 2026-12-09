@@ -3,6 +3,8 @@ import {supportsRoomVoice} from './room-voice-policy.mjs';
 import {mountRoomVoiceControls} from './room-voice-controls.mjs';
 import {mountRoomVoiceHost} from './room-voice-host.mjs';
 
+const voiceResumeWindowMs=10*60*1000;
+
 /** Decorate the existing transport, rather than starting a second room/session.
  * All media requests inherit its identity epoch, CSRF and abort ownership. The
  * game still owns rendering, actions, reconnects, exit and membership. */
@@ -10,6 +12,9 @@ export function withRoomVoice(BaseRoomClient,{gameType,getAccount=accountState,
   createControls=mountRoomVoiceControls,mountHost=mountRoomVoiceHost,
   document:doc=globalThis.document,window:win=globalThis.window}={}) {
   if(!supportsRoomVoice(gameType))throw new TypeError('此游戏不提供房间语音。');
+  // A lost network read can suspend private rendering and rebuild the client.
+  // Only the same verified browser session and seat may recover voice intent.
+  let interruptedVoice;
   return class VoiceRoomClient extends BaseRoomClient {
     constructor(code,membership,callbacks) {
       let owner;
@@ -27,10 +32,16 @@ export function withRoomVoice(BaseRoomClient,{gameType,getAccount=accountState,
       if(!allowed){this.closeVoice();return;}
       if(!this.live(this.epoch()))return;
       if(!this.voiceControls) {
-        this.voiceClientId=win.crypto.randomUUID();this.voiceHost=mountHost({document:doc,gameType});
+        const scope=JSON.stringify([account.userKey,account.csrf,view.roomId,this.membership.playerId]);
+        const restore=interruptedVoice?.scope===scope&&interruptedVoice.until>Date.now()?interruptedVoice:null;
+        interruptedVoice=null;
+        this.voiceScope=scope;
+        this.voiceClientId=restore?.clientId??win.crypto.randomUUID();this.voiceHost=mountHost({document:doc,gameType});
         const transport={
+          reconnectMedia:true,
+          canResumeMedia:()=>this.voiceOnline&&this.live(this.epoch()),
           subscribe:receive=>{this.voiceReceive=receive;return()=>{if(this.voiceReceive===receive)this.voiceReceive=null;};},
-          join:()=>this.voiceRequest('join',{clientId:this.voiceClientId}),
+          join:({resume=false}={})=>this.voiceRequest('join',{clientId:this.voiceClientId,...(resume?{resume:true}:{})}),
           leave:body=>this.voiceRequest('leave',{...body,clientId:this.voiceClientId}),
         };
         const host=this.voiceHost;
@@ -38,6 +49,7 @@ export function withRoomVoice(BaseRoomClient,{gameType,getAccount=accountState,
           compact:{joinRoot:host.joinRoot,microphoneRoot:host.microphoneRoot,statusRoot:host.statusRoot},
           onState:state=>this.voiceRoster(state)});
         for(const slot of [host.joinRoot,host.microphoneRoot])slot.firstElementChild?.classList.add('room-toolbar-action');
+        if(restore)this.voiceControls.voice.restoreMedia(restore.preferences);
       }
       this.voiceMembers=new Map([...(view.players??[]),...(view.spectators??[])].map(p=>[p.id,p]));
       this.voiceControls.setMembers([...this.voiceMembers.values()]);
@@ -70,6 +82,14 @@ export function withRoomVoice(BaseRoomClient,{gameType,getAccount=accountState,
       if(settings){const note=doc.createElement('p');note.setAttribute('role','status');note.textContent='房间语音暂时不可用，游戏可以继续。重新进入房间可恢复语音入口。';settings.append(note);this.voiceFailureNode=note;}
     }
     closeVoice(){this.voiceControls?.destroy();this.voiceControls=null;this.voiceHost?.destroy();this.voiceHost=null;this.voiceReceive=null;this.voicePeerButtons.clear();}
-    stop(){this.closeVoice();this.voiceFailureNode?.remove();super.stop();}
+    stop(){
+      if(!this.stopped&&getAccount().networkInterrupted){
+        const preferences=this.voiceControls?.voice.mediaPreferences?.();
+        if(preferences&&this.voiceScope&&this.voiceClientId){
+          interruptedVoice={scope:this.voiceScope,clientId:this.voiceClientId,preferences,until:Date.now()+voiceResumeWindowMs};
+        }
+      }
+      this.closeVoice();this.voiceFailureNode?.remove();super.stop();
+    }
   };
 }

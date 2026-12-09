@@ -1,4 +1,4 @@
-import {quoteGoodsTrade,newTradeUsage,recipeMaterials} from './trade-contract.mjs';
+import {quoteGoodsTrade,newTradeUsage,recipeMaterials,refinedWithdrawal} from './trade-contract.mjs';
 import {expansionProfile} from './content/expansion-one.mjs';
 import {EXPANSION_TWO_PACK_ID,composeTradeRoutes} from './content/expansion-two.mjs';
 /** UI input contracts consume only the current role projection. No hidden rules/state. */
@@ -10,6 +10,8 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const fail = message => { throw new RangeError(message); };
 const quantity = value => Number.isSafeInteger(value) && value >= 0;
 export const goodsTotal = goods => ids.reduce((n, id) => n + (goods?.[id] ?? 0), 0);
+export const needsTemporarySlot = (player, incoming) =>
+  !!player && !player.temporaryOccupied && goodsTotal(player.goods) + incoming > player.ordinaryCapacity;
 export function stockQualityOptions(player,id){
   const total=player?.goods?.[id]??0;
   if(!player?.refined)return total>0?[{count:total}]:[];
@@ -86,7 +88,7 @@ export function choiceModel(pending) {
   if (!choice?.options) return null;
   const first = choice.options[0] ?? {};
   if (choice.kind === 'retain-goods') return { type: 'goods', stock: first.combined, minimum: 0, maximum: first.capacity, raw: true, ordinaryCapacity: first.ordinaryCapacity, temporaryFee: first.temporaryFee };
-  if (first.goods && Number.isInteger(first.minimum)) return { type: 'goods', stock: first.goods, minimum: first.minimum, maximum: first.maximum, raw: false };
+  if (first.goods && Number.isInteger(first.minimum)) return { type: 'goods', stock: first.goods, minimum: first.minimum, maximum: first.maximum, raw: false, ...(first.refined ? {refined:first.refined} : {}) };
   if (first.cardIds) return { type: 'cards', cardIds: first.cardIds, minimum: first.count ?? first.min, maximum: first.count ?? first.max };
   if (choice.kind === 'tool-exchange') return { type: 'exchange', own: first.ownGoodIds, other: first.otherGoodIds };
   if (choice.kind === 'tool-payment-good') return { type: 'payment-good', goods: first.goodIds, payments: first.payments };
@@ -98,6 +100,7 @@ export function buildChoiceSelection(pending, input) {
     const stockKeys=Object.keys(model.stock);
     const goods = Object.fromEntries(stockKeys.map(id => [id, Number(input.goods?.[id] ?? 0)]));
     if (stockKeys.some(id => !quantity(goods[id]) || goods[id] > model.stock[id]) || goodsTotal(goods) < model.minimum || goodsTotal(goods) > model.maximum) return fail(`请选择${model.minimum}～${model.maximum}件现有货物。`);
+    if (model.refined) return {goods, refined:refinedWithdrawal({goods:model.stock,refined:model.refined},goods,input.refined ?? {})};
     return model.raw ? goods : { goods };
   }
   if (model.type === 'cards') {

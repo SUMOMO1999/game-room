@@ -23,6 +23,26 @@ export function renderGoodsIcon(id) {
   return `<span class="yousei-good-icon" data-goods-icon="${escape(good.id)}" aria-hidden="true"><span class="yousei-art"><img src=".${escape(good.icon)}" alt="" draggable="false" decoding="sync"></span></span>`;
 }
 
+function orderRecipe(order) {
+  const label = escape(order.summary);
+  if (order.kind === 'bulk') {
+    const [first, second] = EXP_GOODS.filter(good => good.category === order.categories[0]);
+    return `<span class="e2-order-recipe e2-order-bulk" role="img" aria-label="${label}"><span class="e2-order-alternatives">${renderGoodsIcon(first.id)}<small>或</small>${renderGoodsIcon(second.id)}</span><span><b>×${order.count}</b> 同种</span></span>`;
+  }
+  const stamp = (id, name, quantity, glyph = name[0]) => `<span class="e2-order-unit"><span class="e2-order-category" data-category="${id}" title="${name}">${glyph}</span><b>×${quantity}</b></span>`;
+  const paired = order.kind === 'paired';
+  const terms = order.categories.map(id => {
+    const category = EXP_CLASSES.find(item => item.id === id);
+    return stamp(id, category.name, paired ? order.count - 1 : 1);
+  });
+  if (paired) terms.push(stamp('other', '其他类', 1, '异'));
+  return `<span class="e2-order-recipe" role="img" aria-label="${label}">${terms.join('')}</span>`;
+}
+
+export function renderPublicOrderFace(order, { compact = false } = {}) {
+  return `<span class="e2-order-face${compact ? ' e2-order-face--compact' : ''}" data-order-id="${order.id}"><span class="e2-order-art" data-order-art="${order.categories[0]}" aria-hidden="true"><small>公单</small></span><strong>${escape(order.name)}</strong>${orderRecipe(order)}<span class="e2-order-reward">领 <b>${order.silver}</b>两</span></span>`;
+}
+
 export function renderCard(card, { selected = false, disabled = false, interactive = true, tapped = false,configuration=null } = {}) {
   const face = definition(card,configuration);
   for (const flag of [selected, disabled, interactive, tapped]) {

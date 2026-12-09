@@ -1,11 +1,14 @@
 /** Room audio uses the existing authenticated SFU; speaking intent is local. */
+const mediaRetryMs = [400, 1200, 2400];
+const recoverableDisconnects = new Set(['UNKNOWN_REASON','SERVER_SHUTDOWN','STATE_MISMATCH','MIGRATION','SIGNAL_CLOSE','CONNECTION_TIMEOUT','MEDIA_FAILURE']);
 export function createRoomVoice({sdk=null,loadSdk=()=>import('../vendor/livekit-client-2.22.4.esm.mjs'),transport,onChange=()=>{},window:win=globalThis.window,document:doc=globalThis.document}={}){
  let epoch=0,gesture=0,room=null,terminal=null,joining=false,track=null,micTask=null,mode='off',speaking=false,mic='prompt',message='',playbackBlocked=false,destroyed=false,timer=null,pulse=null,removeTrackEnded=()=>{};
  const peers=new Map(),muted=new Set(),bindings=[],audioBindings=new Map(),audioTracks=new Map();
  let captureInterrupted=false,captureNeedsRepair=false,systemInterrupted=false,openEstablished=false,repairTask=null;
  let listeningAuthorized=false,playbackTask=null,playbackRecoveryTried=false,foregroundRecoveryDone=false,observedContext=null,removeContextState=()=>{};
  const alive=g=>!destroyed&&g===epoch;
- const state=()=>({supported:typeof win.RTCPeerConnection==='function'&&!!win.navigator.mediaDevices?.getUserMedia,joined:!!terminal,joining,speaking,mode,mic,message,captureInterrupted:mode!=='off'&&captureInterrupted,systemInterrupted,audioRecovering:!!repairTask,playbackBlocked,playbackRecovering:!!playbackTask,
+ let recovery=null;
+ const state=()=>({supported:typeof win.RTCPeerConnection==='function'&&!!win.navigator.mediaDevices?.getUserMedia,joined:!!terminal,joining,speaking,mode,mic,message,captureInterrupted:mode!=='off'&&captureInterrupted,systemInterrupted,audioRecovering:!!repairTask,mediaRecovering:!!recovery,playbackBlocked,playbackRecovering:!!playbackTask,
   peers:[...peers.values()].map(p=>({id:p.id,playerId:p.playerId,connected:true,speaking:p.speaking,muted:muted.has(p.playerId)}))});
  const emit=()=>{if(!destroyed)onChange(state());};
  const outputs=()=>[...peers.values()].flatMap(peer=>muted.has(peer.playerId)?[]:[...peer.elements]);
@@ -114,26 +117,66 @@ export function createRoomVoice({sdk=null,loadSdk=()=>import('../vendor/livekit-
   raw.addEventListener('ended',ended);raw.addEventListener('mute',interrupted);raw.addEventListener('unmute',resumed);
   removeTrackEnded=()=>{raw.removeEventListener('ended',ended);raw.removeEventListener('mute',interrupted);raw.removeEventListener('unmute',resumed);};
  }
- function leave(reason='已退出语音。'){
+ function stopMediaRecovery(){if(!recovery)return;win.clearTimeout(recovery.timer);recovery=null;}
+ function leave(reason='已退出语音。',{keepRecovery=false}={}){
+  if(!keepRecovery)stopMediaRecovery();
   const old=terminal,previous=room;epoch++;release();terminal=null;joining=false;room=null;micTask=null;if(repairTask)repairTask.cancelled=true;repairTask=null;captureInterrupted=false;captureNeedsRepair=false;
   if(playbackTask)finishPlayback(playbackTask,false);removeContextState();removeContextState=()=>{};observedContext=null;listeningAuthorized=false;playbackRecoveryTried=false;foregroundRecoveryDone=false;
   const previousTrack=track;clearTrack(previousTrack);previousTrack?.stop();for(const p of peers.values()){for(const a of [...p.elements])removeAudio(p,a);win.clearTimeout(p.timer);}peers.clear();
   previous?.removeAllListeners();Promise.resolve(previous?.disconnect(true)).catch(()=>{});message=reason;playbackBlocked=false;emit();if(old)Promise.resolve(transport.leave({id:old.id})).catch(()=>{});
  }
- async function join(){if(destroyed||joining||terminal)return !!terminal;if(!state().supported){message='此浏览器暂不支持语音。';emit();return false;}
+ function lostMedia(reason,canRetry){
+  const wanted=canRetry&&terminal&&!joining?mediaPreferences():null;
+  leave(reason);
+  if(wanted)restoreMedia(wanted);
+ }
+ function mediaPreferences(){
+  if(!recovery&&!terminal)return null;
+  return {reopenMicrophone:recovery?.reopenMicrophone??(mode==='open'&&openEstablished&&speaking),muted:[...muted]};
+ }
+ function restoreMedia(preferences){
+  if(!transport.canResumeMedia||destroyed||terminal||joining||recovery)return;
+  for(const playerId of preferences.muted)muted.add(playerId);
+  recovery={attempt:0,timer:null,reopenMicrophone:preferences.reopenMicrophone};
+  message='正在重新连接语音…';emit();resumeMedia();
+ }
+ function resumeMedia(){
+  const request=recovery;
+  if(!request||request.timer!==null||joining||doc.hidden||win.navigator.onLine===false||!transport.canResumeMedia?.())return;
+  if(request.attempt>=mediaRetryMs.length){stopMediaRecovery();message='语音暂未恢复，点加入语音重试。';emit();return;}
+  request.timer=win.setTimeout(async()=>{
+   request.timer=null;
+   if(recovery!==request||doc.hidden||win.navigator.onLine===false||!transport.canResumeMedia?.())return;
+   request.attempt++;
+   const joined=await join({resume:true});
+   if(recovery!==request)return;
+   if(!joined){resumeMedia();return;}
+   stopMediaRecovery();emit();
+   if(!request.reopenMicrophone)return;
+   const current=epoch,oldGesture=gesture;
+   let permission;
+   try{permission=await win.navigator.permissions?.query({name:'microphone'});}catch{}
+   if(!alive(current)||gesture!==oldGesture||doc.hidden||!transport.canResumeMedia?.())return;
+   if(permission?.state==='granted'&&!systemInterrupted)void setOpen(true);
+   else{message='已恢复收听，点麦克风继续发言。';emit();}
+  },mediaRetryMs[request.attempt]);
+ }
+ async function join({resume=false}={}){if(destroyed||joining||terminal)return !!terminal;if(!resume)stopMediaRecovery();if(!state().supported){message='此浏览器暂不支持语音。';emit();return false;}
   const g=++epoch;joining=true;message='正在加入语音…';emit();try{sdk??=await loadSdk();}catch{if(alive(g)){joining=false;message='语音组件暂时未加载，请重试。';emit();}return false;}if(!alive(g))return false;const r=new sdk.Room({adaptiveStream:false,dynacast:false,...(transport.reconnectMedia ? {} : {reconnectPolicy:{nextRetryDelayInMs:()=>null}}),publishDefaults:{audioPreset:sdk.AudioPresets.speech,stopMicTrackOnMute:false}});room=r;
   r.on(sdk.RoomEvent.ParticipantConnected,roster).on(sdk.RoomEvent.ParticipantDisconnected,roster);
   r.on(sdk.RoomEvent.TrackSubscribed,(t,pub,p)=>{if(!alive(g)||t.kind!==sdk.Track.Kind.Audio)return;roster();const peer=peers.get(p.identity);if(!peer)return;const audio=doc.createElement('audio');audio.playsInline=true;audio.hidden=true;doc.body.append(audio);audio.muted=muted.has(peer.playerId);peer.elements.add(audio);watchAudio(audio,peer,g,r);observeContext(g,r);audioTracks.set(audio,t);t.attach(audio);audio.muted=muted.has(peer.playerId);audio.play().then(()=>{if(alive(g)&&room===r&&peer.elements.has(audio)){listeningAuthorized=true;checkPlayback(g,r);}}).catch(()=>{if(alive(g)&&room===r&&peer.elements.has(audio)){playbackBlocked=true;emit();}});});
   r.on(sdk.RoomEvent.TrackUnsubscribed,t=>{t.detach();for(const [element,owner]of [...audioTracks])if(owner===t)for(const p of peers.values())if(p.elements.has(element))removeAudio(p,element);});
   r.on(sdk.RoomEvent.DataReceived,(bytes,p,kind,topic)=>{if(!alive(g)||topic!=='room-ptt-v1'||bytes.length!==1||bytes[0]>1)return;const peer=peers.get(p?.identity);if(!peer)return;peer.speaking=bytes[0]===1;win.clearTimeout(peer.timer);if(peer.speaking)peer.timer=win.setTimeout(()=>{peer.speaking=false;emit();},2200);emit();});
-  r.on(sdk.RoomEvent.Disconnected,()=>{if(alive(g))leave('语音连接中断，请重新加入。');});
+  r.on(sdk.RoomEvent.Disconnected,reason=>{
+   if(alive(g)&&!joining)lostMedia('语音连接中断，请重新加入。',reason===undefined||recoverableDisconnects.has(sdk.DisconnectReason?.[reason]));
+  });
   r.on(sdk.RoomEvent.Reconnecting,()=>{if(alive(g)&&!transport.reconnectMedia)leave('语音连接中断，请重新加入。');});
   r.on(sdk.RoomEvent.AudioPlaybackStatusChanged,()=>checkPlayback(g,r,{recover:true}));
   r.startAudio().then(()=>{if(alive(g)&&room===r){listeningAuthorized=r.canPlaybackAudio;observeContext(g,r);checkPlayback(g,r);}}).catch(()=>{if(alive(g)&&room===r){playbackBlocked=true;emit();}});
-  try{const result=await transport.join();if(!alive(g)){await r.disconnect(true);await transport.leave({id:result.id});return false;}
+  try{const result=await transport.join({resume});if(!alive(g)){await r.disconnect(true);await transport.leave({id:result.id});return false;}
    terminal=result;await r.connect(result.url,result.token,{autoSubscribe:true});if(!alive(g)){await r.disconnect(true);return false;}
    joining=false;message='已加入，可按住发言或开启一直说。';roster();emit();return true;
-  }catch(error){if(alive(g))leave('暂时连不上语音，请检查网络后重试。游戏可以继续。');return false;}
+  }catch(error){if(alive(g))leave('暂时连不上语音，请检查网络后重试。游戏可以继续。',{keepRecovery:resume});return false;}
  }
  function microphone(g,r){
   if(micTask)return micTask.promise;
@@ -237,15 +280,15 @@ export function createRoomVoice({sdk=null,loadSdk=()=>import('../vendor/livekit-
  // Backgrounding preserves an already live open microphone and listening room.
  // A held gesture or pending permission is not an established open microphone.
  function background(){foregroundRecoveryDone=false;playbackRecoveryTried=false;if(repairTask)finishRepair(repairTask,false,{cancelled:true});if(mode==='hold'||(mode==='open'&&!openEstablished))release();}
- const returned=()=>{if(!doc.hidden)void recoverPlayback({foreground:true});};
- listen(win,'blur',background);listen(win,'pagehide',()=>leave());listen(win,'focus',returned);listen(win,'pageshow',returned);listen(doc,'visibilitychange',()=>{if(doc.hidden)background();else returned();});
+ const returned=()=>{if(!doc.hidden){void recoverPlayback({foreground:true});resumeMedia();}};
+ listen(win,'blur',background);listen(win,'pagehide',()=>leave());listen(win,'focus',returned);listen(win,'pageshow',returned);listen(win,'online',returned);listen(doc,'resume',returned);listen(doc,'visibilitychange',()=>{if(doc.hidden)background();else returned();});
  const audioSession=win.navigator.audioSession;
  if(audioSession?.addEventListener){
   const changed=()=>{const wasInterrupted=systemInterrupted;systemInterrupted=audioSession.state==='interrupted';if(systemInterrupted){if(room){playbackBlocked=true;interruptCapture();}}else if(wasInterrupted){message='已结束音频中断，可继续收听。';resumeExistingCapture();if(room)void recoverPlayback({foreground:true,verifyClock:true});}emit();};
   systemInterrupted=audioSession.state==='interrupted';listen(audioSession,'statechange',changed);
  }
- const unsubscribe=transport.subscribe?.(packet=>{if(packet.kind==='closed'&&packet.target===terminal?.id)leave('原语音连接已结束。');});
+ const unsubscribe=transport.subscribe?.(packet=>{if(packet.kind==='closed'&&packet.target===terminal?.id)lostMedia('原语音连接已结束。',packet.resumable===true);});
  function mute(playerId,value){value?muted.add(playerId):muted.delete(playerId);for(const p of peers.values())if(p.playerId===playerId)for(const a of p.elements)a.muted=value;emit();if(!value&&room&&outputBlocked(room))void recoverPlayback({explicit:true});}
- return {state,join,press,release,releaseHold,setOpen,leave,mute,
+ return {state,join,press,release,releaseHold,setOpen,leave,mute,resumeMedia,mediaPreferences,restoreMedia,
   resumePlayback:()=>recoverPlayback({explicit:true}),resumeAudio,destroy(){if(destroyed)return;leave('');destroyed=true;unsubscribe?.();bindings.forEach(f=>f());},get room(){return room;}};
 }

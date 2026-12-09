@@ -33,9 +33,10 @@ export function createExchangeTable({button,escape,frame,picker,cardFace,commit,
     }));
     const cards=leg.cards??leg.cardIds?.map(id=>player.hand.find(card=>card.cardId===id)?.definitionId).filter(Boolean)??[];
     const requirement=leg.card?.category?categories[leg.card.category]:leg.card?.definitionId?getCard(leg.card.definitionId).name:null;
+    const handMark='<i class="e2-hand-token" aria-label="手牌" role="img"></i>';
     return [...goods,...(leg.silver?[`<span class="e2-asset"><b>${leg.silver}</b>两</span>`]:[]),
-      ...cards.map(id=>`<span class="e2-asset"><small>手牌</small> ${escape(getCard(id).name)}</span>`),
-      ...(requirement?[`<span class="e2-asset">${escape(requirement)} ×1</span>`]:[])].join('')||'未选';
+      ...cards.map(id=>`<span class="e2-asset">${handMark}${escape(getCard(id).name)}</span>`),
+      ...(requirement?[`<span class="e2-asset">${handMark}${escape(requirement)} ×1</span>`]:[])].join('')||'未选';
   }
   function terms(offer,player,{mine=false,taking=false}={}){
     const rows=taking?[[offer.receive,'你付'],[offer.provide,'你拿']]:
@@ -94,7 +95,6 @@ export function createExchangeTable({button,escape,frame,picker,cardFace,commit,
     else if(offer?.provide.silver&&draft.receive.silver)problem='银两只能由一方支付';
     else problem=exchangeTermsProblem(offer?undefined:draft.provide,draft.receive,profile,draft.source);
     const changed=!offer||!sameLeg(draft.receive,offer.receive);
-    const hasGive=giving&&draft.provide.cardIds.length>0;
     const cards=player.hand.filter(card=>card.cardId!==sourceCard?.cardId);
     const stock=Object.fromEntries(GOODS.map(({id})=>[id,maximum]));
     const capacity={goods:Object.fromEntries(GOODS.map(({id})=>[id,2*maximum])),refined:stock};
@@ -102,10 +102,16 @@ export function createExchangeTable({button,escape,frame,picker,cardFace,commit,
     const otherSilver=offer?.provide.silver??draft[other].silver;
     const silverBar=otherSilver?'':`<div class="e2-offer-silver"><span>银两</span>${button('exchange-silver','−',{delta:-1},!usable||leg.silver===0,'','减少1两')}<b>${leg.silver}</b>
       ${button('exchange-silver','+',{delta:1},!usable||leg.silver===10,'','增加1两')}</div>`;
-    const assets=draft.tab==='goods'?picker(maximum,{owner:giving?player:capacity,canChoose:usable,basket:leg,grade:draft.quality,
-      ordinaryOnly:!qualityEnabled,command:'exchange-quantity',qualityCommand:'exchange-quality'})
-      :giving?cards.length?cardOptions(cards,leg.cardIds,id=>!usable||leg.cardIds.length===cardLimit&&!leg.cardIds.includes(id),'exchange-give-card'):'<p>没有可提供的手牌。</p>'
-        :requestedCard(profile,leg,!usable);
+    let assets;
+    if(draft.tab==='goods'){
+      assets=picker(maximum,{owner:giving?player:capacity,canChoose:usable,basket:leg,grade:draft.quality,
+        ordinaryOnly:!qualityEnabled,command:'exchange-quantity',qualityCommand:'exchange-quality'});
+    }else if(!giving){
+      assets=requestedCard(profile,leg,!usable);
+    }else if(cards.length){
+      assets=`<p class="e2-table-hand-note">${leg.cardIds.length?'已选':'点下方手牌'} <b>${leg.cardIds.length}/${cardLimit}</b></p>`+
+        cardOptions(cards,leg.cardIds,id=>!usable||leg.cardIds.length===cardLimit&&!leg.cardIds.includes(id),'exchange-give-card');
+    }else assets='<p>没有可提供的手牌</p>';
     const publish=button('exchange-publish',offer?'确认改价':'免费发布',{},!usable||!changed||!!problem);
     const note=hasAssets(draft.receive)&&(offer||hasAssets(draft.provide))?problem:'';
     frame({title:offer?'修改想换的东西':borrowed?'借用合契印 · 发报价':'发布交易报价',
@@ -114,7 +120,7 @@ export function createExchangeTable({button,escape,frame,picker,cardFace,commit,
         +(note?`<p class="e2-next-note">${escape(note)}</p>`:''),
       canClose:!borrowed,closeLabel:'取消',
       materials:`<div class="e2-offer-controls"><div class="e2-offer-switches">
-        <div class="e2-quality" role="group" aria-label="交易材料">${button('exchange-tab','货物',{tab:'goods'},false,'','',draft.tab==='goods')}${button('exchange-tab',`手牌${hasGive?' · '+leg.cardIds.length:''}`,{tab:'cards'},false,'','',draft.tab==='cards')}</div></div>${silverBar}</div>${assets}`,
+        <div class="e2-quality" role="group" aria-label="交易材料">${button('exchange-tab','货物',{tab:'goods'},false,'','',draft.tab==='goods')}${button('exchange-tab','手牌',{tab:'cards'},false,'','',draft.tab==='cards')}</div></div>${silverBar}</div>${assets}`,
       actions:(borrowed?button('exchange-skip','取消',{},!canChoose):'')
         +publish});
   }
@@ -151,7 +157,7 @@ export function createExchangeTable({button,escape,frame,picker,cardFace,commit,
     const cardRequired=Boolean(offer.receive.card);
     const exactCard=offer.receive.card?.definitionId;
     const materials=(offered.length?'<section class="hy-material-step"><h3>对方提供的牌</h3>'+cardOptions(offered,[],()=>true)+'</section>':'')
-      +(choices.length?'<section class="hy-material-step"><h3>选择自己要交出的牌</h3>'+cardOptions(choices,[cardId],()=>!safe||!canChoose,'exchange-take-card')+'</section>':'');
+      +(choices.length?`<section class="hy-material-step e2-offer-payment"><h3>交出手牌</h3><p class="e2-table-hand-note">${validCard?'已选手牌':'点下方手牌'}</p>`+cardOptions(choices,[cardId],()=>!safe||!canChoose,'exchange-take-card')+'</section>':'');
     const cost=offer.temporaryFee?`<p>临时格另付 ${offer.temporaryFee}两</p>`:'';
     const note=offer.reason||(ctx.player&&!offer.mine&&cardRequired&&!validCard?'选一张要付的手牌':'');
     const owner=offer.mine?'我的报价':name(room,offer.makerId)+'的报价';

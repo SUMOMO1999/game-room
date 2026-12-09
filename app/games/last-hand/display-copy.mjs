@@ -1,5 +1,6 @@
 // Short labels for the table. The full rules stay available in the item and event bubbles.
-import { items } from './rules/catalog.mjs';
+import { items, longStreetFor } from './rules/catalog.mjs';
+import { awardPoints } from './rules/interaction-cards.mjs';
 
 const itemHints = {
   dealer: '每战开始 +3 银', gap: '顺子可缺一点', glass: '攻击 +2，受伤 +1',
@@ -7,8 +8,8 @@ const itemHints = {
   rebate: '领取及每新章 +1 金', bucket: '亮牌 +500 分', chameleon: '借另一张牌花色',
   mirror: '两对按同花计分', charm: '领取及新章加血和上限', black: '改成 ♠ 或 ♣',
   red: '改成 ♥ 或 ♦', pick: '击中偷银，击倒多偷', ace: 'A 点数 ×6',
-  darkFusion: '♠ ♣ 可凑同花', even: '偶数点数 ×4', morph: '改为另一个人头点数',
-  odd: '3、5、7、9 点数 ×5', prism: '计分牌齐四色 ×2',
+  darkFusion: '♠ ♣ 可凑同花', even: '2、4、6、8、10 点数 ×4', morph: '改为另一个人头点数',
+  odd: '3、5、7、9 点数 ×5', prism: '齐四色 · 牌型分 ×2',
   recycle1: '每战换牌 2 次', recycle2: '每战换牌 3 次', recycle3: '每战换牌 4 次',
   redFusion: '♥ ♦ 可凑同花', royal: '人头牌点数 ×4', underdog: '全是 2～10，牌点 ×3',
   hunter: '人头牌改为 2～10', walker: '2～10 改为人头牌', straightBoost: '顺子按同花顺计分',
@@ -19,17 +20,19 @@ const itemHints = {
   ruler: '相邻牌点互换花色', needle: '同点两牌各升降 1',
   guardPin: '扣住 8 以上抵 1 伤', echo: '攻击全被挡 +2 银',
   lastStand: '1 血弃防加基础分', lantern: '让后选一次 +3 银',
-  scoreBoost: '本战总分 ×1.5', adrenaline: '下次攻击 +1',
+  scoreBoost: '牌分 ×1.5，再加构筑分', adrenaline: '下次攻击 +1',
   barrier: '挡下本战全部伤害', shifter: '任选另一种花色',
 };
 export function itemHint(id, version) {
+  const street = longStreetFor(id, version);
+  if (street) return street.short;
   const item = items[id];
   if (item.aim === 'receive') return '立即 +' + (item.gold ? item.gold + ' 金' : item.silver + ' 银');
   const key = item.effect || id;
   if (key === 'heal') return '回复 ' + (version < 2 ? 2 : 1) + ' 血';
   if (key === 'makeAce' && version < 2) return '一张非 A 变为 A';
   if (id === 'once-recycle1') return '弃一张，摸一张';
-  return itemHints[key] || item.desc;
+  return item.short || itemHints[key] || item.desc;
 }
 
 // Braced numbers are a single participant's whole prize. Combined awards are
@@ -56,12 +59,12 @@ const events = {
   safety: ['稳收或掷骰', '稳收得{12}和 1 银。掷出 3～6 得{28}，1～2 得{4}。'],
   draftLeader: ['找高分搭档', '选总分比你高的人得{20}，否则得{8}。搭档得{5}。'],
   patron: ['请客分奖', '朋友选分得{8}，你得{14}和 1 银。朋友选银得 2 银，你得{20}。'],
-  cushion: ['主手越短奖越多', '你得 8 奖分，主手比五张每少一张再加 4。其余人各得{2}。'],
+  cushion: ['主手越短奖越多', '你得 8 奖分，主手比五张每少一张再加 4 奖分。其余人各得{2}。'],
   reliefVote: ['收朋友的援助', '送你 1 银的人得{6}。也可送你 4 奖分，自己得{2}。'],
-  borrowSuit: ['借最多的花色', '看搭档主手最多的花色。你得 4 奖分，该色每张再加 5。搭档得{4}。'],
-  royalTea: ['按人头牌领奖', '选红或黑。你得 4 奖分，全桌该色人头每张再加 3，最多八张。贡献者得{3}。'],
+  borrowSuit: ['借最多的花色', '看搭档主手最多的花色。你得 4 奖分，该色每张再加 5 奖分。搭档得{4}。'],
+  royalTea: ['按人头牌领奖', '选红或黑。你得 4 奖分，全桌该色人头每张再加 3 奖分，最多八张。贡献者得{3}。'],
   smallSteps: ['比最小点数', '各报一个主手点数，A 算 14。最低者各得 12 奖分，你另得 8 奖分。'],
-  makeTen: ['凑十得奖', 'A 算 1。两点相加不超 10，你得两倍点数的奖分，搭档得{6}。超出则分别得{6}、{2}。'],
+  makeTen: ['凑十得奖', 'A 算 1。两点相加不超 10，你每点得 2 奖分，搭档得{6}。超出则分别得{6}、{2}。'],
   blindBag: ['三袋盲挑一袋', '三袋分别装{6}和 3 银、{16}和 1 银、{28}。洗匀后挑一袋。'],
   doubleTicket: ['多一张抽奖签', '全桌各一签，你多一签。抽中得 24 奖分，你另得 6 奖分。'],
   secondDie: ['看骰猜下一颗', '猜下一骰高低。中得{24}，同点得{14}，错得{4}。收手得{10}。'],
@@ -84,9 +87,9 @@ const events = {
   riposte: ['攻击或护盾 +2', '选战鼓加 2 攻，选盾牌加 2 盾。各自最多存 2 点。'],
   lastSupply: ['残血优先补给', '1～2 血时回 1 血、得 1 盾。3 血以上得 2 银、加 1 攻。'],
 };
-export function eventHint(card, scoreOnly, expanded = false) {
+export function eventHint(card, scoreOnly, expanded = false, reward = 1) {
   const words = events[card.id]?.[expanded ? 1 : 0] || card.rules;
-  const text = words.replace(/\{(\d+)\}/g, (_, n) => scoreOnly ? n + ' 分' : Math.ceil(n / 10) + ' 银');
-  if (scoreOnly) return text.replaceAll('奖分', '分');
+  const text = words.replace(/\{(\d+)\}/g, (_, n) => scoreOnly ? awardPoints(Number(n), reward) + ' 分' : Math.ceil(n / 10) + ' 银');
+  if (scoreOnly) return text.replace(/(\d+) 奖分/g, (_, n) => awardPoints(Number(n), reward) + ' 分');
   return expanded && text.includes('奖分') ? text + ' 奖分合计，每满 10 换 1 银，余数换 1 银。' : text;
 }

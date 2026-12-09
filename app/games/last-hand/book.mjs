@@ -1,19 +1,27 @@
 import {
   items,
   handTypes,
-  handScores,
-  damageByHand,
+  handScoreRow,
+  handDamage,
+  hasWeightedRanks,
+  usesBuildRules,
   damagePenalty,
+  rankPointWeight,
   scoringVersion,
   stockFor,
-  worksInPointsMatch,
+  inItemPool,
+  worksInMode,
   itemDescription,
+  battleToolFor,
   goals,
   cardName,
 } from './rules/catalog.mjs';
 import { el, esc, button, gem, showDetail, face, paint, getObj, saveObj } from './widgets.mjs';
+import { bestPointsVersion, handcraftSurvivalVersion } from './rules/handcraft.mjs';
+import { coinRates } from './rules/build-rewards.mjs';
 import { career } from './practice.mjs';
 import { decisionSummary, matchSummary } from './timing.mjs';
+import { itemHint } from './display-copy.mjs';
 import {eventCards} from './rules/interaction-cards.mjs';
 import {resultDetails} from './interaction-view.mjs';
 const paragraph = (t) => '<p>' + esc(t) + '</p>';
@@ -50,9 +58,12 @@ export function syncBook(v, careerChanged = false) {
 }
 export async function book(tab = 'hands', v = null) {
   const version = v ? v.scoringVersion || 1 : scoringVersion;
+  const rates = coinRates(version);
   const pool = v ? v.itemPoolVersion || 1 : newestPool;
   const fourBattles = !v || v.chapterVersion >= 2;
   const scoreOnly = v?.scoreOnly === true;
+  const weightedPoints = '手分＝（牌型底分＋成牌点数 ×' + rankPointWeight +
+    '）×倍率。低顺 A 算 1 点，技能另算，最后向下取整。';
   const changed = current !== tab;
   const opening = el('bookPanel').hidden;
   if (changed || opening) {
@@ -64,6 +75,7 @@ export async function book(tab = 'hands', v = null) {
   // Keep scroll, search text and focused controls while a hand or a bid is in progress.
   const key = JSON.stringify([tab, version, v?.interactionVersion, v?.settings.mode, scoreOnly, v?.settings.expansion,
     tab === 'rules' && [fourBattles, decisionSummary(v?.settings), matchSummary(v?.settings)], tab === 'items' && pool,
+    tab === 'events' && v?.interactionPointsVersion,
     tab === 'history' && v?.log, tab === 'goals' && v?.status]);
   if (key === contentKey && !opening) return;
   const ticket = ++revision;
@@ -79,6 +91,7 @@ export async function book(tab = 'hands', v = null) {
   let body = '';
   if (tab === 'rules')
     body =
+      (pool>=7 && (!v || v.settings.expansion) ? paragraph('桌边花招随竞拍行动确认。点明牌标记看谁布置、怎么应对。盲换先于收牌，压分签可在下一批跳过解除。') : '') +
       paragraph('每战先拿两张底牌，再拿四批牌。每批可以出价、跳过或抽牌。全桌锁定后一起开标。') +
       paragraph(
         '先比金筹，再比银筹。最高同价的人掷' +
@@ -102,8 +115,8 @@ export async function book(tab = 'hands', v = null) {
       (v?.settings.matchMinutes ? paragraph(scoreOnly ? '整桌到点时，打完当前一战再按总分排名。' : v.settings.mode === 'survival' ?
         '到点打完当前一战，存活席先比生命再比总分，相同则并列。' : '到点打完当前一战，先比总分再比生命，相同则并列。') : '') +
       paragraph(
-        (version >= 2
-          ? '只把亮起的牌算入点数。先加牌型底分，再乘该牌型的倍率。'
+        (version >= 3 ? weightedPoints + '陪张不加分。' : version >= 2
+          ? '只算组成牌型的牌点。先加牌型底分，再乘倍率。陪张不加分。'
           : '这桌沿用开局时的牌型顺位 × 100，加参与点数。') +
           (v && !scoreOnly ? '每点实伤最多扣 ' + damagePenalty(version) + ' 积分。' : ''),
       );
@@ -112,36 +125,41 @@ export async function book(tab = 'hands', v = null) {
       ['牌型', '底分', ...(version >= 2 ? ['倍率'] : []), ...(scoreOnly ? [] : ['伤害'])],
       handTypes.map((n, i) => [
         n,
-        ...(version >= 2 ? [handScores[i][0], '×' + handScores[i][1]] : [(i + 1) * 100]),
-        ...(scoreOnly ? [] : [damageByHand[i]]),
+        handScoreRow(i,version)[0],
+        ...(version >= 2 ? ['×' + handScoreRow(i,version)[1]] : []),
+        ...(scoreOnly ? [] : [handDamage(i,version)]),
       ]),
-    ) + paragraph(version >= 2 ? '手分＝（底分＋成牌点数）×倍率。' : '手分＝底分＋成牌点数。');
+    ) + paragraph(hasWeightedRanks(version) ? (!v ? '新积分桌。' : '') + weightedPoints :
+      version >= 2 ? '基础手分＝（牌型底分＋成牌点数）×倍率。技能另算。' : '手分＝底分＋成牌点数。') +
+      (version === bestPointsVersion ? paragraph('同一手能凑出几种牌型时，按技能加成后的最高分结算。同分取较高牌型。') :
+       version === handcraftSurvivalVersion ? paragraph('同一手能凑出几种牌型时，按最高牌型结算；同牌型取高分。') : '') +
+      (usesBuildRules(version) ? paragraph('五条需要至少 3 张原本同点的牌。同花五条加 10% 基础手分，五条加成最高翻倍。') : '') +
+      (scoreOnly && usesBuildRules(version) ? paragraph(`余筹按人均牌分计。每银${rates.silver / 100}%，每金${rates.gold / 100}%，封顶${rates.cap / 100}%。`) : '');
   if (tab === 'items')
     body =
-      '<div class="bookFilters"><input type="search" id="itemSearch" aria-label="搜名称或效果" placeholder="搜名称或效果"><select id="itemKind" aria-label="物品类型"><option value="">全部</option><option value="relic">持续能力</option><option value="tool">一次性道具</option><option value="auction">竞拍相关</option><option value="extra">原创扩展</option></select></div><p id="emptyBook" hidden>没有匹配的物品。</p>' +
+      '<div class="bookFilters"><input type="search" id="itemSearch" aria-label="搜名称或效果" placeholder="搜索"><select id="itemKind" aria-label="物品类型"><option value="">全部</option><option value="relic">持续能力</option><option value="tool">一次性道具</option><option value="auction">竞拍相关</option><option value="extra">原创扩展</option></select></div><p id="emptyBook" hidden>没有匹配的物品。</p>' +
       Object.values(items)
-        .filter((x) => stockFor(x) <= pool && (!scoreOnly || worksInPointsMatch(x)) && (!v || v.settings.expansion || !x.extra))
+        .filter((x) => inItemPool(x, pool) && (!v || worksInMode(x,scoreOnly)) && (!v || v.settings.expansion || !x.extra))
         .map(
           (x) =>
             '<div class="itemLine" data-book-id="' +
             x.id +
             '">' +
             gem(x.id) +
-            '<div><strong>' +
-            esc(x.name) +
-            '</strong> <small>' +
+            '<div>' + button(x.name,'inspectItem',x.id,'itemName') + ' <small>' +
             ['', 'Ⅰ', 'Ⅱ', 'Ⅲ'][x.tier] +
             ' · ' +
             x.category +
             (x.extra ? ' · 原创' : '') +
             '</small><p>' +
-            esc(itemDescription(x.id, version, scoreOnly)) +
+            esc(itemHint(x.id,version)) +
             '</p></div></div>',
         )
         .join('');
   if (tab === 'events') {
     body = v && !v.interactionVersion ? paragraph('这张旧桌沿用开局规则。新开的积分桌和生存桌都有战后互动。') :
       paragraph('本手头名与末名各选一次，两张明牌、一张暗牌。头名每张有八成概率抽到公平玩法，末名每张有八成概率抽到翻身玩法。') +
+      (v?.interactionPointsVersion === 2 ? paragraph('两次互动共用奖池。下列数字用于分配本次奖励，实发分数看当战牌面。') : '') +
       (!scoreOnly ? paragraph('生存桌上，通用牌每人每次所得奖分按 10 分换 1 银，余数再换 1 银。攻、盾各最多 2 点。') : '') +
       Object.values(eventCards).filter(c=>!scoreOnly || !c.survival).map(c=>
         '<div class="itemLine"><span aria-hidden="true">'+esc(c.mark)+'</span><div><strong>'+esc(c.name)+'</strong><small> · '+
@@ -188,8 +206,8 @@ export async function book(tab = 'hands', v = null) {
       for (const row of rows) {
         const item = items[row.dataset.bookId];
         const match =
-          (!kind.value || (kind.value === 'auction' ? ['auction','auctionAuto'].includes(item.aim) || item.id === 'ledger' : kind.value === 'extra' ? item.extra : item.kind === kind.value)) &&
-          (item.name.includes(query) || itemDescription(item.id, version, scoreOnly).includes(query));
+          (!kind.value || (kind.value === 'auction' ? ['auction','auctionAuto'].includes(item.aim) || item.id === 'ledger' || item.supplies : kind.value === 'extra' ? item.extra : item.kind === kind.value)) &&
+          (item.name.includes(query) || item.category.includes(query) || itemDescription(item.id, version, scoreOnly).includes(query));
         row.hidden = !match;
         if (match) count++;
       }
@@ -212,7 +230,7 @@ export function auctionBill(v, target) {
         return [
           who(b.id),
           b.kind === 'bid'
-            ? card(b.card) + ' · ' + b.gold + '金 ' + b.silver + '银'
+            ? card(b.card) + ' · ' + (b.item==='guild-silversmith'?'8银兑1金':b.gold + '金 ' + b.silver + '银')
             : b.kind === 'blind'
               ? '抽牌 · 牌库 · 2银'
               : '跳过 · 桌上剩牌',
@@ -225,15 +243,21 @@ export function auctionBill(v, target) {
         .map((x) =>
           paragraph(
             card(x.card) +
-              ' · ' +
+              (x.challenge?.length ? ' · 叫阵争骰 · ' : ' · ') +
               x.rolls
-                .map((r) => r.map((d) => who(d.id) + ' ' + d.die + ' 点').join('、'))
+                .map((r) => r.map((d) => who(d.id) + ' ' + (d.dice ? d.dice.join('、')+' 取 '+d.die : d.die) + ' 点').join('、'))
                 .join(' → '),
           ),
         )
         .join('') +
       a.rewards.map((x) => paragraph(who(x.id) + ' · ' + x.text)).join(''),
   );
+}
+function scoringCards(hand) {
+  const scored = new Set(hand.counted ?? hand.main.map(c => c.id));
+  const counts = hand.main.filter(c => scored.has(c.id)).map(cardName);
+  const kickers = hand.main.filter(c => !scored.has(c.id)).map(cardName);
+  return '计分牌 ' + counts.join('　') + (kickers.length ? '　陪张 ' + kickers.join('　') : '');
 }
 export function battleBill(v, target) {
   const rows = v.showdown.length ? v.showdown : v.lastBattle?.showdown || [];
@@ -249,20 +273,20 @@ export function battleBill(v, target) {
           x.label +
           ' · ' +
           x.points +
-          ' 分</strong><p>主手 ' +
-          x.main.map(cardName).join('　') +
+          ' 分</strong><p>' +
+          esc(scoringCards(x)) +
           (v.scoreOnly ? '</p><p>亮牌时总分 ' + x.previousTotal + ' + ' + x.points + ' = ' + x.total +
             ' · ' + (x.sharedRank ? '并列' : '') + '第 ' + x.overallRank : '</p><p>备牌 ' +
           ([...x.backup.map(cardName), ...(x.hiddenGuard ? ['暗扣牌'] : [])].join('　') || '无') +
           ' · ' +
           (x.boosts?.includes('barrier')
             ? '护盾挡全部伤害'
-            : '抵 ' + (x.block.pair + x.block.pin) + ' 伤')) +
+            : '抵 ' + (x.block.pair + x.block.pin + (x.block.lowWall || 0)) + ' 伤')) +
           '</p><p>' +
           esc(x.lines.map(([k, n]) => k + ' ' + n).join('　')) +
           (x.adrenaline ? '</p><p>肾上腺素 · 下次出手多 1 伤' : '') +
           (x.boosts?.length
-            ? '</p><p>本战道具　' + esc(x.boosts.map((id) => items['once-' + id].name).join('、'))
+            ? '</p><p>本战道具　' + esc(x.boosts.map((id) => battleToolFor(id)?.name || id).join('、'))
             : '') +
           '</p></div></div>',
       )

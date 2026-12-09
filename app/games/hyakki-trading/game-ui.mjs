@@ -8,7 +8,7 @@ import { mountTableMotion } from './table-motion-ui.mjs';
 import { syncTaskMarkup, renderTableActionDraft, renderMaterialTarget, nativeChoiceDraft, nativeCardInput, updateNativeChoice, nativeChoiceReady, nativeExchangeState, nativeSelectionText, renderNativeMaterials, renderNativeWork } from './table-decision-ui.mjs';
 import { dialogPage, renderDialogPager, renderCompactCard, renderCompactCards, renderPublicDiscardCards, renderDialogBody, decisionContext } from './game-dialog-ui.mjs';
 import { mountBattleReport } from './battle-report-ui.mjs';
-import { cardDraftChoices, cardDraftSelections, cardDraftCost } from './card-draft.mjs';
+import { cardDraftChoices, cardDraftSelections, cardDraftCost, brokerQuote } from './card-draft.mjs';
 import { benefitDraftState, benefitDraftSummary, renderBenefitDraft, renderBenefitGoods, renderBenefitBranches } from './benefit-draft-ui.mjs';
 import { GOODS, getCard,goodsFor,isExpansion } from './presentation-content.mjs';
 import {getPublicOrder,TRADE_ROUTES_CARDS,EXPANSION_TWO_PACK_ID,ORDER_ONLY_MODULES,TRADE_ROUTES_VARIANTS,EXPANSION_TWO_MODULES} from './content/expansion-two.mjs';
@@ -53,7 +53,9 @@ export function publicEventText(event, players = []) {
   const actor = players.find(player=>player.id===event.actorSeatId)?.name ?? '玩家';
   const card = event.cardId ? (()=>{try{return TRADE_ROUTES_CARDS.find(face=>face.id===event.cardId)?.name??getCard(event.cardId).name;}catch{return '卡牌';}})() : '';
   const target = players.find(player=>player.id===event.targetSeatId)?.name ?? '所选伙伴';
-  const goods = Object.entries(event.goods??{}).filter(([,count])=>Number.isSafeInteger(count)&&count>0).map(([id,count])=>`${goodName(id)}×${count}`).join('、');
+  const entries = Array.isArray(event.goods) ? event.goods.map(({ id, count }) => [id, count]) : Object.entries(event.goods ?? {});
+  const goods = entries.filter(([, count]) => Number.isSafeInteger(count) && count > 0)
+    .map(([id, count]) => `${goodName(id)}×${count}`).join('、');
   if(event.type==='trade-bought')return `${actor}买入${goods||card||'整组货物'}，付${event.silver??0}两`;
   if(event.type==='trade-sold')return `${actor}出售${goods||card||'整组货物'}，得${event.silver??0}两`;
   if(event.type==='stock-refined')return `${actor}精制${goods||'货物'}`;
@@ -201,7 +203,15 @@ export function mountHyakkiPage({root,practice=false,onAction=()=>{},onLeave=()=
     }else content.innerHTML=markup;
     content.scrollTop=top;
   }
-  function readCard(card){if(!card)return;const face=getCard(card.definitionId??card.id);$('hy-reader-title').textContent=face.name+' · 完整牌文';$('hy-reader-body').innerHTML=renderDialogBody(renderCardDetails(face,{configuration:room?.game?.configuration??room?.game?.opening?.configuration}));if(!$('hy-card-reader').open)$('hy-card-reader').showModal();}
+  function readCard(card) {
+    if (!card || !room || concealed || destroyed) return;
+    const configuration = room.game?.configuration ?? room.game?.opening?.configuration ?? room.hyakkiConfig;
+    const face = getCard(card.definitionId ?? card.id, configuration);
+    const reader = $('hy-card-reader');
+    $('hy-reader-title').textContent = face.name + ' · 完整牌文';
+    $('hy-reader-body').innerHTML = renderDialogBody(renderCardDetails(face, { configuration }));
+    if (!reader.open) reader.showModal();
+  }
   function dispatch(type,fields={},onCommitted=null) {
     if(!available()||actionRequest)return false;
     const stamp=generation,current=scope;
@@ -285,6 +295,11 @@ export function mountHyakkiPage({root,practice=false,onAction=()=>{},onLeave=()=
     const parts=draftParts(),ready=parts.every((part,index)=>nativeChoiceReady(part,draftInput(part,index)));
     let operations='',conditions='',summary=face.sourceCode==='M08'?'拆掉对方1件道具，可借用其效果；借用费用另付。':face.summary;
     let selections=[];if(ready)selections=cardDraftSelections(room.game,room.selfId,detail);
+    let quote=null,quoteIssue='';
+    if(face.sourceCode==='C05' && ready && isExpansion(room.game)){
+      try{quote=brokerQuote(room.game,self,selections);}
+      catch(error){if(!(error instanceof RangeError))throw error;quoteIssue=error.message;}
+    }
     if(active()&&(tool||self.hand.some(item=>cardKey(item)===cardKey(card)))){
       if(tool){
         const timing=face.sourceCode==='T07'?room.game.stage==='draw'&&!room.game.drawStarted:room.game.stage==='use';
@@ -308,12 +323,22 @@ export function mountHyakkiPage({root,practice=false,onAction=()=>{},onLeave=()=
         if(face.sourceCode==='C01'&&!benefitDraftState(room.game,room.selfId,detail).available)missing=true;
         if(face.sourceCode==='M01'&&peer)missing=!peer.goods[detail.goodsId];
         if(face.sourceCode==='M08'&&peer)missing=!peer.tools.some(item=>cardKey(item)===detail.toolCardId);
-        operations=button('confirm-card','确认使用 · 1行动',{type:'play-character'},!ready||missing||!room.game.remainingActions,'hy-primary-action');
+        const label=quote?`确认卖出 · ${quote.saleProceeds}两`:face.sourceCode==='C06'?'换货 · 1行动':'确认使用 · 1行动';
+        operations=button('confirm-card',label,{type:'play-character'},!ready||missing||!!quoteIssue||!room.game.remainingActions,'hy-primary-action');
       }
     }
     if(needsTarget&&face.sourceCode!=='C01'&&!shortScreen())conditions+=`<p class="hy-target-summary">${peer?'作用于'+esc(name(peer.id)):'点桌上的商人选对手'}${detail.goodsId?' · 取得'+goodName(detail.goodsId)+'1件':''}${detail.toolCardId?' · 拆除'+esc(getCard(peer.tools.find(item=>cardKey(item)===detail.toolCardId).definitionId).name):''}</p>`;
-    if(parts.length)conditions+=`<p class="hy-decision-preview">${esc(face.sourceCode==='C01'?benefitDraftSummary(room.game,room.selfId,detail,name):parts.map((part,index)=>nativeSelectionText(part,room.game,draftInput(part,index),name)).join('；'))}</p>`;
-    if(tool||['ordinary_character','monitored_character'].includes(face.category))conditions+=`<p class="hy-work-cost">${esc(cardDraftCost(room.game,room.selfId,detail,selections,{short:shortScreen()}))}</p>`;
+    if(face.sourceCode==='C05' && parts[1]?.choice.options[0]?.refined){
+      const payment=draftInput(parts[1],1);
+      const tradeId=parts[0].choice.options[draftInput(parts[0],0).optionIndex]?.cardId;
+      const trade=self.hand.find(item=>cardKey(item)===tradeId);
+      const bonus=quote?.premium ? ` · 精制加${quote.premium}两${goodsTotal(quote.refined)>2?'（上限）':''}` : '';
+      summary=quoteIssue || `${trade?getCard(trade.definitionId).name:'选三件货物牌'} · ${goodsTotal(payment.goods)}/3件${bonus}`;
+    }else if(parts.length){
+      conditions+=`<p class="hy-decision-preview">${esc(face.sourceCode==='C01'?benefitDraftSummary(room.game,room.selfId,detail,name):parts.map((part,index)=>nativeSelectionText(part,room.game,draftInput(part,index),name)).join('；'))}</p>`;
+      if(quoteIssue)summary=quoteIssue;
+    }
+    if(tool||['ordinary_character','monitored_character'].includes(face.category))conditions+=`<p class="hy-work-cost">${esc(cardDraftCost(room.game,room.selfId,detail,selections,{short:shortScreen(),quote}))}</p>`;
     if(face.category==='tool'&&!tool&&self.tools.length===3)conditions+=`<p>${detail.replaceCardId?'将弃掉'+esc(getCard(self.tools.find(item=>cardKey(item)===detail.replaceCardId).definitionId).name):'点现有装备，选择替换的一件'}。</p>`;
     operations+=button('cancel-card','收回');
     const selectedObject=face.category==='goods'?Object.entries(face.goods).map(([id,count])=>`${goodName(id)}×${count}`).join('／'):face.name;
@@ -329,9 +354,8 @@ export function mountHyakkiPage({root,practice=false,onAction=()=>{},onLeave=()=
   function selectHandCard(card,tool=false){
     if(!card||!room?.game)return;const self=room.game.players.find(player=>player.id===room.selfId);
     const current=(tool?self?.tools:self?.hand)?.find(item=>cardKey(item)===cardKey(card));if(!current)return;
-    // Reading a private card is independent from the public action surface.
-    // A peer turn or an in-flight receipt must never turn reading into a draft.
-    if(actionRequest||!active()&&!mine()){readCard(current);return;}
+    // The native hand uses a context gesture for reading and a click for play.
+    if(actionRequest||!active()&&!mine()){if(!desk)readCard(current);return;}
     const localInput=ownedDraftInput(cardKey(current));
     if(localInput){const part=draftParts()[localInput.part];detail.choiceInputs??=[];detail.choiceInputs[localInput.part]=updateNativeChoice(part,draftInput(part,localInput.part),localInput.type,localInput);render();return;}
     if(tool&&isLegacyReplacement(cardKey(current))){
@@ -344,12 +368,12 @@ export function mountHyakkiPage({root,practice=false,onAction=()=>{},onLeave=()=
     if(room.game.pending?.choice&&mine()){
       const input=pendingCardInput(cardKey(current));
       if(input&&available()&&room.phase==='playing'){choiceDraft=updateNativeChoice(room.game.pending,choiceDraft,input.type,input);decisionStep=Math.max(1,decisionStep);render();}
-      else readCard(current);
+      else if(!desk)readCard(current);
       return;
     }
     if(room.game.pending?.response&&mine()){
       if(room.game.pending.response.cards?.some(item=>cardKey(item)===cardKey(current))){responseDraft=cardKey(current);render();}
-      else readCard(current);
+      else if(!desk)readCard(current);
       return;
     }
     motion.cancel();
@@ -643,6 +667,7 @@ export function mountHyakkiPage({root,practice=false,onAction=()=>{},onLeave=()=
     if(decisionId!==newDecision){choiceDraft=null;responseDraft=null;cardsPage=0;decisionStep=0;presentedDecisionId=null;if(newDecision&&next.game?.pending?.actorId===next.selfId&&$('hy-card-reader').open)$('hy-card-reader').close();if($('yg-decision').open)$('yg-decision').close();}
     room=next;scope=nextScope;state={connection:'online',pending:false,canAct:true,...options};concealed=false;
     root.classList.remove('hy-concealed');receivedAt=window.performance?.now()??Date.now();serverTime=room.serverTime??Date.now();
+    desk?.showReadyRoom(next.phase === 'waiting');
     const economySnapshot=confirmed&&!desk?base.captureTable?.():null;
     base.applyView(tableProjection(next));render({preserveTaskDOM,choiceScroll});handDrag.sync();battleReport.sync();
     if(inspectorKind==='discard'&&$('yg-inspector').open&&room.game)syncDiscardReader();
@@ -865,8 +890,8 @@ export function mountHyakkiPage({root,practice=false,onAction=()=>{},onLeave=()=
       if(index>=0){choiceDraft={optionIndex:index};render();}return;
     }
     if(node.dataset.hyAction){stop();handleAction(node.dataset.hyAction,JSON.parse(node.dataset.hyFields??'{}'));return;}
-    if(node.dataset.hyReadCard){stop();readCard(getCard(node.dataset.hyReadCard));return;}
-    if(node.dataset.detailId){stop();readCard(getCard(node.dataset.detailId));return;}
+    if(node.dataset.hyReadCard){stop();readCard({definitionId:node.dataset.hyReadCard});return;}
+    if(node.dataset.detailId){stop();readCard({definitionId:node.dataset.detailId});return;}
     if(node.dataset.hyDetail){stop();const card=knownCards(room?.game).get(node.dataset.hyDetail);if(card)readCard(card);return;}
     if(['yg-exit','yg-settings-exit'].includes(node.id)){stop();leaveDialog();return;}
     if(['yg-copy-invite','yg-waiting-invite'].includes(node.id)){stop();void invite();return;}
@@ -952,7 +977,9 @@ export function mountHyakkiPage({root,practice=false,onAction=()=>{},onLeave=()=
       const part=mine()?room.game.pending:parts.find(step=>['sell-stock','sell-goods'].includes(step.choice?.kind));
       if(!['sell-stock','sell-goods'].includes(part?.choice?.kind))return null;
       const input=mine()?choiceDraft:draftInput(part,parts.indexOf(part));
-      return {limit:part.choice.options[0].maximum??part.choice.options[0].count??3,quality:'ordinary',selection:{ordinary:input?.goods??{}}};
+      const refined=input?.refined??{};
+      const ordinary=Object.fromEntries(Object.entries(input?.goods??{}).map(([id,total])=>[id,total-(refined[id]??0)]));
+      return {limit:part.choice.options[0].maximum??part.choice.options[0].count??3,quality:'ordinary',selection:{ordinary,refined}};
     },
     openRoute:(panel, reference)=>{ detail=null; expansionTable.clearDraft(); tradeRoutesTable.openFromTable(panel,reference); },
     resetDraft:()=>{ detail=null; choiceDraft=null; responseDraft=null; expansionTable.clearDraft(); tradeRoutesTable.resetFromTable(); render(); },

@@ -1,5 +1,6 @@
 import { action, tag } from './pieces.mjs';
 import { getCard } from '../presentation-content.mjs';
+import { cardKey } from '../game-ui-model.mjs';
 
 const selector = 'button,input:not([type=hidden]),select,textarea';
 const command = (node) =>
@@ -16,11 +17,13 @@ function visibleIn(node, container) {
 }
 export function commandFrom(node, key) {
   const def = node.querySelector('[data-card-id]')?.dataset.cardId;
-  const label = def ? getCard(def).name : plain(node) || node.getAttribute('aria-label') || node.title;
+  const label = def ? getCard(def).name : node.getAttribute('aria-label') || plain(node) || node.title;
+  const material = ['hy-material-good','hy-material-branch','hy-material-exchange'].find(cls => node.classList.contains(cls));
   return {
     ...action(key ?? command(node), label, () => node.click(), node.disabled),
     card: def,
     read: def,
+    material: material && { kind: material, contents: node.innerHTML },
     selected: node.matches('.is-selected,.selected,[aria-pressed="true"]')
   };
 }
@@ -54,6 +57,17 @@ export function equipmentCommands(tray) {
     }
   }
   return result;
+}
+
+export function exchangeHandCommands(tray, hand) {
+  const commands = new Map();
+  if (tray.hidden) return commands;
+  const owned = new Set(hand.map(cardKey));
+  for (const button of tray.querySelectorAll('[data-e2-command="exchange-give-card"],[data-e2-command="exchange-take-card"]')) {
+    const id = fields(button).id;
+    if (owned.has(id)) commands.set(id, button);
+  }
+  return commands;
 }
 
 export function orderCommands(tray, pending) {
@@ -106,6 +120,7 @@ export function supplyCommands(root, room) {
 function formBody(container, root, nodes, sourceSelector = '#' + CSS.escape(container.id)) {
   const copy = container.cloneNode(true);
   copy.classList.add('m-form');
+  copy.classList.toggle('m-material-grid', !!copy.querySelector(':scope > .hy-material-quantity'));
   copy.hidden = false;
   const copies = [...copy.querySelectorAll(selector)],
     originals = [...container.querySelectorAll(selector)];
@@ -156,7 +171,7 @@ function formBody(container, root, nodes, sourceSelector = '#' + CSS.escape(cont
   return copy;
 }
 
-export function merchantDecision({ root, room, flags, resetDraft, supplySources, orderSources }) {
+export function merchantDecision({ root, room, flags, resetDraft, supplySources, orderSources, exchangeHandSources }) {
   const scene = root.querySelector('#yg-scene-content');
   const tray = root.querySelector('#hy-task-materials');
   const materials = root.querySelector('#hy-task-material-cards');
@@ -173,9 +188,13 @@ export function merchantDecision({ root, room, flags, resetDraft, supplySources,
   const allMaterials = tray.hidden
     ? []
     : [...materials.querySelectorAll(selector)].filter((n) => visibleIn(n, materials));
+  const picturedMaterials = !tray.hidden && (!data?.pending || data.pending.actorId === room.selfId)
+    ? materials.querySelector(':scope > :is(.hy-exchange-stage,.hy-payment-materials)')
+    : null;
   const onShelf = new Set([...supplySources.values(), ...orderSources.values()]);
+  const handChoices = new Set([...exchangeHandSources.values()].map(node => node.closest('.e2-offer-card')));
   const directStock = allMaterials.length > 0 && allMaterials.every((n) => onShelf.has(n));
-  const materialNodes = directStock ? [] : allMaterials;
+  const materialNodes = allMaterials.filter(node => !onShelf.has(node) && !handChoices.has(node.closest('.e2-offer-card')));
   const actions = sources.map((n, i) => commandFrom(n, (command(n) ?? 'action') + '-' + i));
   const hasCards =
     materialNodes.length &&
@@ -186,6 +205,7 @@ export function merchantDecision({ root, room, flags, resetDraft, supplySources,
   const directTargets = materialNodes.length && materialNodes.every((n) => tableTargets.has(n));
   const choiceLabels = materialNodes.map((n) => plain(n));
   const simple =
+    !picturedMaterials &&
     materialNodes.length &&
     materialNodes.length <= 14 &&
     materialNodes.every((n) => n.tagName === 'BUTTON') &&
@@ -197,12 +217,15 @@ export function merchantDecision({ root, room, flags, resetDraft, supplySources,
       ? materialNodes.map((n, i) => commandFrom(n, 'material-' + i))
       : [];
   let body, bodyKey;
+  const liveQuote = !!quote && !!materials.querySelector('.e2-live-exchange');
   if (
+    picturedMaterials ||
+    liveQuote ||
     (materialNodes.length && !choices.length && !directTargets) ||
     (materials.querySelector('article[data-material-card]') && !tray.hidden)
   ) {
     body = formBody(materials, root, materialNodes);
-    bodyKey = materials.innerHTML;
+    bodyKey = JSON.stringify([materials.innerHTML, materialNodes.map(node => allMaterials.indexOf(node))]);
   }
   // Compound trades and room configuration can put actual controls directly in the scene.
   if (
@@ -217,13 +240,16 @@ export function merchantDecision({ root, room, flags, resetDraft, supplySources,
     actions.length = 0;
   } else if (quote) {
     const trade = tag('section', 'm-quote');
+    trade.toggleAttribute('data-quote-draft', quote.classList.contains('e2-offer-draft'));
+    trade.toggleAttribute('data-table-hand', handChoices.size > 0);
     trade.append(formBody(quote, root, [...quote.querySelectorAll(selector)], quoteSelector));
     if (body) trade.append(body);
     body = trade;
-    bodyKey = quote.outerHTML + (bodyKey ?? '');
+    bodyKey = JSON.stringify([quote.outerHTML, trade.hasAttribute('data-table-hand'), bodyKey]);
   }
   const printed = scene.querySelector('.nt-object [data-card-id],.hy-source-reader [data-card-id]');
   const selectedCard = flags.selectedCard?.definitionId ?? printed?.dataset.cardId;
+  const selectedOrder = scene.querySelector('.e2-order-face')?.dataset.orderId;
   const title =
     hasCards && data?.pending?.sourceRole?.roleId === 'yousei.role.r15'
       ? '鉴牌 · 选一张'
@@ -241,7 +267,12 @@ export function merchantDecision({ root, room, flags, resetDraft, supplySources,
     node.matches('.is-selected,[aria-pressed="true"]')
   )?.[0];
   const selectedName = room.players.find((player) => player.id === selectedTarget)?.name;
-  const note = directStock
+  const pairedMaterials = !!body && data?.pending?.choice?.kind === 'tool-exchange';
+  const note = picturedMaterials
+    ? ''
+    : quote
+    ? [...scene.querySelectorAll('.nt-description > p')].map(plain).filter(Boolean).join(' · ')
+    : directStock
     ? (orderSources.size ? (description[0] || '点公共货栈里的公单。') : '点公共货栈里亮起的货物，确认前可以改选。')
     : hasCards
     ? data?.pending?.sourceRole?.roleId === 'yousei.role.r15'
@@ -253,7 +284,9 @@ export function merchantDecision({ root, room, flags, resetDraft, supplySources,
         : selectedName
         ? '已选 ' + selectedName + ' · 可以改选。'
         : '点桌上亮起的商人选择对象。'
-      : description.slice(0, 2).join('　') || (quote ? '' : plain(scene.querySelector('.nt-description')));
+      : pairedMaterials
+        ? plain(scene.querySelector('.hy-work-preview'))
+        : description.slice(0, 2).join('　') || (quote ? '' : plain(scene.querySelector('.nt-description')));
   if (
     (flags.draft || flags.routeTask) &&
     !data?.pending &&
@@ -268,6 +301,11 @@ export function merchantDecision({ root, room, flags, resetDraft, supplySources,
     bodyKey,
     choices,
     actions,
+    primary: quote ? actions.find(item => /^exchange-(publish|accept)-/.test(item.key))?.key : undefined,
+    sourceCard: body || choices.length ? selectedCard : null,
+    sourceOrder: selectedOrder,
+    pairedMaterials,
+    configuration: data?.configuration,
     preview: !body && !choices.length ? selectedCard : null,
     group: data?.pending?.decisionId ?? title
   };

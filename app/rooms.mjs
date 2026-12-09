@@ -322,7 +322,7 @@ export function createRoomStore({ now = Date.now, ttlMs = 8 * 60 * 60 * 1000,
       ...(room.roomId ? { roomId: room.roomId } : {}),
       hostId: room.hostId, selfId: player.id,
       selfRole,spectatorCapacity:SPECTATOR_CAPACITY,
-      ...adapterFor(room).roomView(room),
+      ...adapterFor(room).roomView(room, { now: now() }),
       hostCanTakeOver: selfRole==='player' && !!context.hostCanTakeOver, expiresAt: expiry(room),
       matchId: room.matchId ?? null,
       // Saved participants remain public after departure; account ownership and

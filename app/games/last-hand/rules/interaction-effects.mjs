@@ -1,15 +1,20 @@
 import { person, random, demand } from './table.mjs';
-import { answerOptions } from './interaction-cards.mjs';
+import { answerOptions, awardPoints, interactionReward } from './interaction-cards.mjs';
 
 // Accumulate each player's public prize separately from transfers between wallets.
 // Survival exchanges the total prize once, so splitting one award never mints an extra coin.
 function ledger(g, ids) {
   const before = new Map(ids.map((id) => [id, { ...person(g, id) }]));
-  const awards = new Map(ids.map((id) => [id, 0]));
+  const awards = new Map(ids.map((id) => [id, { units: 0, shared: 0 }]));
+  const reward = interactionReward(g);
   const coins = (id, n) => {
     person(g, id).silver += n;
   };
-  const points = (id, n) => awards.set(id, awards.get(id) + n);
+  function points(id, units, shares = 1) {
+    const prize = awards.get(id);
+    if (shares === 1) prize.units += units;
+    else prize.shared += awardPoints(units, reward, shares);
+  }
   const attack = (id, n) => {
     const p = person(g, id);
     p.eventAttack = Math.min(2, (p.eventAttack || 0) + n);
@@ -31,8 +36,14 @@ function ledger(g, ids) {
     return amount;
   }
   function close() {
+    const prizes = new Map(ids.map((id) => {
+      const { units, shared } = awards.get(id);
+      return [id, awardPoints(units, reward) + shared];
+    }));
+    if (typeof reward !== 'number')
+      demand([...prizes.values()].reduce((sum, n) => sum + n, 0) <= reward.limit, '互动奖分超出奖池');
     return ids.map((id) => {
-      const prize = awards.get(id),
+      const prize = prizes.get(id),
         a = before.get(id),
         b = person(g, id);
       if (g.scoreOnly) b.score += prize;
@@ -48,7 +59,7 @@ function ledger(g, ids) {
       };
     });
   }
-  return { coins, points, attack, shield, heal, take, close };
+  return { coins, points, attack, shield, heal, take, close, prizeText: n => g.scoreOnly ? awardPoints(n, reward) + ' 分' : n + ' 奖分' };
 }
 function resolveDuel(c, a, b, onWin, onTie) {
   if (a === b) {
@@ -137,7 +148,7 @@ function auction(c, tactical) {
   for (const id of winners) {
     c.coins(id, -top);
     if (tactical) c.shield(id, 1);
-    else c.points(id, Math.floor(30 / winners.length));
+    else c.points(id, 30, winners.length);
   }
 }
 const settlements = {
@@ -198,9 +209,8 @@ const settlements = {
   },
   twoPots(c) {
     for (const [pot, people] of counts(c)) {
-      const award = Math.floor((pot === 'silver' ? 6 : 30) / people.length);
       for (const id of people)
-        pot === 'silver' ? c.coins(id, award) : c.points(id, award);
+        pot === 'silver' ? c.coins(id, Math.floor(6 / people.length)) : c.points(id, 30, people.length);
     }
   },
   prizeBid: (c) => auction(c, false),
@@ -322,7 +332,7 @@ const settlements = {
     ][c.x.bags[Number(c.choice(c.host))]];
     c.points(c.host, points);
     c.coins(c.host, silver);
-    c.text('福袋里有 ' + points + ' 奖分、' + silver + ' 银');
+    c.text('福袋里有 ' + c.prizeText(points) + '、' + silver + ' 银');
   },
   doubleTicket(c) {
     const tickets = [...c.ids, c.host],

@@ -1,6 +1,7 @@
 import { tag, action } from './pieces.mjs';
 import { CATEGORIES } from '../content/expansion-one.mjs';
 import { getPublicOrder } from '../content/expansion-two.mjs';
+import { renderPublicOrderFace } from '../digital-card-ui.mjs';
 import { goodsFor, getGood, getRole, getCard } from '../presentation-content.mjs';
 import { stallBoards } from '../night-market-ui.mjs';
 import { cardKey, turnOrder } from '../game-ui-model.mjs';
@@ -107,8 +108,8 @@ export function publicMarket(pick, route, showMarket, orderInput) {
         const item = tag('button', 'm-order-slip');
         item.type = 'button';
         item.dataset.order = order.id;
-        item.title = face.name + ' · ' + face.summary;
-        item.append(tag('span', '', face.name), tag('b', '', face.silver + '两'));
+        item.title = face.name + '，' + face.summary + '，领' + face.silver + '两';
+        item.innerHTML = renderPublicOrderFace(face, { compact: true });
         item.onclick = () => orderInput.pick(order);
         return item;
       }));
@@ -133,11 +134,12 @@ export function market(room, close, route, canChoose, ordersOnly, ready, orderIn
     choices.push({
       ...action(
         'order-' + order.position,
-        card.name + ' · ' + card.silver + '两' + (ordersOnly ? '　' + card.summary : ''),
+        card.name + '，' + card.summary + '，领' + card.silver + '两',
         () => orderInput.pick(order),
         !orderInput.enabled(order)
       ),
-      ready: ready.has(order.position)
+      ready: ready.has(order.position),
+      order: card
     });
   }
   const actions = [];
@@ -151,6 +153,7 @@ export function market(room, close, route, canChoose, ordersOnly, ready, orderIn
     heading: ordersOnly ? '桌上公单' : '公共货栈',
     body: ordersOnly ? null : marketGrid(goodsFor(g), g.bankGoods),
     bodyKey: ordersOnly ? 'public-orders' : JSON.stringify([g.configuration?.packId, g.bankGoods]),
+    group: ordersOnly ? 'current-orders' : null,
     choices,
     actions
   };

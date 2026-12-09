@@ -114,6 +114,10 @@ export function takeTool(p, id) {
   p.tools.splice(i, 1);
 }
 export function clearBattle(p) {
+  delete p.waxed;
+  delete p.exchange;
+  delete p.swapped;
+  delete p.scoreLien;
   p.boosts = [];
   p.hand = [];
   p.choice = null;

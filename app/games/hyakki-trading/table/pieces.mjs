@@ -1,5 +1,6 @@
 import { game, ui, lib, _status } from './native.mjs';
-import { renderCard } from '../digital-card-ui.mjs';
+import { renderCard, renderPublicOrderFace } from '../digital-card-ui.mjs';
+import { getPublicOrder } from '../content/expansion-two.mjs';
 import { getRole, getCard, expansionAsset } from '../presentation-content.mjs';
 import { assetPath } from '../content/manifest.mjs';
 
@@ -215,12 +216,15 @@ export function handCards(cards, config, source, pick) {
       changed = true;
     }
     const command = source(id);
+    const exchangeChoice = command?.dataset.e2Command?.startsWith('exchange-');
     node.classList.toggle(
       'selected',
       !!command?.matches('.is-selected,[aria-pressed="true"]') ||
         !!command?.querySelector('[aria-pressed="true"]')
     );
-    node.classList.toggle('selectable', !!command?.classList.contains('is-task-material'));
+    node.classList.toggle('selectable', !!command?.classList.contains('is-task-material') || !!exchangeChoice && !command.disabled);
+    if (exchangeChoice && command.disabled) node.setAttribute('aria-disabled', 'true');
+    else node.removeAttribute('aria-disabled');
     const sellable = !!command?.classList.contains('is-sellable');
     node.classList.toggle('m-sellable', sellable);
     node.setAttribute('aria-label', node.title + (sellable ? '，可卖出' : ''));
@@ -269,6 +273,15 @@ export function nativeInputs() {
 }
 
 export function makeChoice(item, parent, activate) {
+  if (item.lotGood) {
+    const token = tag('span', 'm-auction-good');
+    const icon = tag('img', 'm-good-icon');
+    icon.src = expansionAsset(item.lotGood.icon);
+    icon.alt = '';
+    token.dataset.lotGood = item.lotGood.id;
+    token.append(icon, tag('span', '', item.lotGood.name), tag('b', '', '×' + item.count));
+    return token;
+  }
   const node = ui.create.button(
     item.key,
     (_id, _type, position) => ui.create.div('.button.m-choice', position),
@@ -288,6 +301,12 @@ export function makeChoice(item, parent, activate) {
   } else if (item.card) {
     node.classList.add('m-card-choice');
     printCard(node, item.card, item.config);
+  } else if (item.order) {
+    node.classList.add('m-order-choice');
+    node.innerHTML = renderPublicOrderFace(item.order);
+  } else if (item.material) {
+    node.classList.add('m-material-choice', item.material.kind);
+    node.innerHTML = item.material.contents;
   } else {
     if (item.icon) {
       const icon = tag('img', 'm-good-icon');
@@ -314,6 +333,7 @@ export function decisionSurface() {
   const content = dialog.content;
   const head = tag('h2', 'm-heading'),
     note = tag('p', 'm-note'),
+    source = tag('span', 'm-decision-source'),
     body = tag('section', 'm-body'),
     choices = tag('section', 'm-choices');
   const paging = tag('nav', 'm-page');
@@ -322,7 +342,9 @@ export function decisionSurface() {
   prev.setAttribute('aria-label', '前一组候选');
   next.setAttribute('aria-label', '后一组候选');
   paging.append(prev, next);
-  content.append(head, note, body, choices, paging);
+  source.hidden = true;
+  source.tabIndex = -1;
+  content.append(source, head, note, body, choices, paging);
   const advance = (direction) =>
     choices.scrollBy({ left: direction * Math.max(60, choices.clientWidth * 0.85), behavior: 'instant' });
   prev.onclick = () => advance(-1);
@@ -357,6 +379,22 @@ export function decisionSurface() {
     head.textContent = model.heading ?? '';
     note.textContent = model.note ?? '';
     note.hidden = !model.note;
+    const hasCard = !!model.sourceCard;
+    const sourceId = model.sourceCard ?? model.sourceOrder;
+    source.hidden = !sourceId;
+    if (sourceId !== source.dataset.source) {
+      if (sourceId) source.dataset.source = sourceId;
+      else delete source.dataset.source;
+      delete source.dataset.face;
+      source.removeAttribute('aria-label');
+      source.replaceChildren();
+      source.classList.toggle('m-sample', hasCard);
+      source.tabIndex = hasCard ? 0 : -1;
+      if (hasCard) printCard(source, model.sourceCard, model.configuration);
+      else if (sourceId) source.innerHTML = renderPublicOrderFace(getPublicOrder(sourceId));
+    }
+    dialog.toggleAttribute('data-material-source', !source.hidden);
+    dialog.toggleAttribute('data-paired-materials', !!model.pairedMaterials);
     const bodyKey = model.bodyKey ?? model.body ?? '';
     if (bodyKey !== previousBody) {
       previousBody = bodyKey;
@@ -365,13 +403,17 @@ export function decisionSurface() {
     }
     body.hidden = !model.body;
     const items = model.choices ?? [];
+    if (model.kind === 'auction') choices.setAttribute('aria-label', '本次拍品');
+    else choices.removeAttribute('aria-label');
     currentChoices = new Map(items.map((item) => [item.key, item]));
     const choicesKey = JSON.stringify(
-      items.map(({ key, label, card, role, disabled, selected, ready, icon }) => [
+      items.map(({ key, label, card, role, order, material, disabled, selected, ready, icon }) => [
         key,
         label,
         card,
         role?.id,
+        order?.id,
+        material,
         disabled,
         selected,
         ready,
@@ -390,7 +432,7 @@ export function decisionSurface() {
       );
       choices.classList.toggle(
         'm-spread',
-        items.some((item) => item.role || item.card)
+        items.some((item) => item.role || item.card || item.lotGood)
       );
       choices.scrollLeft = offset;
     }

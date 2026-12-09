@@ -1,6 +1,6 @@
 import {CATEGORIES,GOODS,getExpansionCard} from '../content/expansion-one.mjs';
 import {getPublicOrder,EXPANSION_TWO_PACK_ID,ORDER_ONLY_MODULES,REFINING_ONLY_MODULES,ORDERS_AND_REFINING} from '../content/expansion-two.mjs';
-import {renderCard, renderGoodsIcon} from '../digital-card-ui.mjs';
+import {renderCard, renderGoodsIcon, renderPublicOrderFace} from '../digital-card-ui.mjs';
 import {getCard} from '../presentation-content.mjs';
 import {renderNativeMaterials, renderTableActionDraft, syncTaskMarkup} from '../table-decision-ui.mjs';
 import {matchingOrderCount, planRefining, quoteOrderDelivery} from './expansion-two-economy.mjs';
@@ -16,19 +16,6 @@ const qualityChoice=(effect,enabled)=>enabled&&['hammer-refine','retain-goods','
 const goodsSum=selection=>Object.fromEntries(GOODS.map(({id})=>[id,(selection.ordinary[id]??0)+(selection.refined[id]??0)]));
 function button(command, label, data = {}, disabled = false, className = '', accessibleName = '', pressed) {
   return `<button type="button" class="${className}" data-e2-command="${command}" data-e2-fields="${escape(JSON.stringify(data))}"${accessibleName ? ` aria-label="${escape(accessibleName)}"` : ''}${pressed===undefined?'':` aria-pressed="${pressed}"`} ${disabled ? 'disabled' : ''}>${label}</button>`;
-}
-function orderRecipe(order){
-  const category=({id,name},quantity)=>`<span class="e2-order-unit"><span class="e2-order-category" data-category="${id}">${escape(name[0])}</span><b>×${quantity}</b></span>`;
-  if(order.kind==='bulk'){
-    const [first,second]=GOODS.filter(good=>good.category===order.categories[0]);
-    return `<div class="e2-order-recipe e2-order-bulk" role="img" aria-label="${escape(order.summary)}"><span class="e2-order-alternatives">${renderGoodsIcon(first.id)}<small>或</small>${renderGoodsIcon(second.id)}</span><span><b>×4</b> 同种</span></div>`;
-  }
-  const terms=order.categories.map(id=>category(CATEGORIES.find(item=>item.id===id),order.kind==='paired'?2:1));
-  if(order.kind==='paired')terms.push(category({id:'other',name:'异类'},1));
-  return `<div class="e2-order-recipe" role="img" aria-label="${escape(order.summary)}">${terms.join('')}</div>`;
-}
-function orderFace(order) {
-  return `<article class="e2-order-face"><strong>${escape(order.name)}</strong>${orderRecipe(order)}<span class="e2-order-reward">领 <b>${order.silver}</b>两</span></article>`;
 }
 const goodsText = selection => ['ordinary','refined'].flatMap(quality => GOODS.filter(good => selection?.[quality]?.[good.id])
   .map(good => `${quality === 'refined' ? '精制' : ''}${good.name}×${selection[quality][good.id]}`)).join('、');
@@ -176,7 +163,7 @@ export function mountTradeRoutesTable({root, send, rerender, available, inspect}
       else instruction=missing?'还需选 '+missing:'请按单面要求选货';
     }
     const orderStatus=canSelect?`<p class="e2-next-note">${escape(quote?goodsText(selection):instruction)}</p>${premiumNote(quote)}${quote?.batchBonus?'<p>整批行商加2两</p>':''}`:'';
-    frame({title:order.name,source:sourceFace()||orderFace(order),secondary:orderReader(order),
+    frame({title:order.name,source:sourceFace()||renderPublicOrderFace(order),secondary:orderReader(order),
       description:outdated?'<p>原公单已更换，请返回重选。</p>':`<p>交 ${escape(order.summary)}</p>${orderStatus}`,
       materials:canSelect?quantityPicker(order.count):'',actions:(canSelect?button('submit',quote?`交货领${quote.proceeds}两 · 1行动`:'交货 · 1行动',{},!quote||pending):'')+replacement});
   }
@@ -188,7 +175,7 @@ export function mountTradeRoutesTable({root, send, rerender, available, inspect}
       const order=getPublicOrder(item.id);
       const ready=command==='order'&&!isCompass()&&orderAvailable(order);
       const className=[item.selected?'is-selected':'',ready?'is-sellable':''].filter(Boolean).join(' ');
-      return button(command,orderFace(order),item.fields,item.disabled,className,`${order.name}，${order.summary}，${order.silver}两${ready?'，可交货':''}`,item.selected);
+      return button(command,renderPublicOrderFace(order),item.fields,item.disabled,className,`${order.name}，${order.summary}，${order.silver}两${ready?'，可交货':''}`,item.selected);
     }).join('')}</div>`;
   }
   function renderCompass(effect){
@@ -388,7 +375,7 @@ export function mountTradeRoutesTable({root, send, rerender, available, inspect}
     const fields = JSON.parse(e2Fields);
     if(command==='order-read'){
       const order=getPublicOrder(fields.id);
-      return inspect(order.name+' · 完整牌文',`<p>${escape(order.summary)}。</p><p><strong>交货例子</strong><br>${escape(order.example)}</p><p>交单花1行动，基础报酬${order.silver}两。成功后立即补上一张公单。</p>`);
+      return inspect(order.name+' · 完整牌文',`<div class="e2-order-detail">${renderPublicOrderFace(order)}<div><p>${escape(order.summary)}。</p><p><strong>交货例子</strong><br>${escape(order.example)}</p><p>交单花1行动，基础报酬${order.silver}两。成功后立即补上一张公单。</p></div></div>`);
     }
     if (command === 'setup') return commit('configure-trade-routes',{[fields.key]:!room.tradeRoutesSetup[fields.key]});
     if(command==='setup-module'){

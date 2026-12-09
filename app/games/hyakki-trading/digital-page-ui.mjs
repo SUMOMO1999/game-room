@@ -315,15 +315,17 @@ export function mountDigitalPage({ root, scenes, onScene, onAction, onLeave, onP
   function applyNightFrame(frame) {
     root.style.setProperty('--yg-height',frame.height+'px');
     root.style.setProperty('--yg-top',frame.top+'px');
-    const portrait = frame.width < frame.height;
-    const profile = frame.height < 570 && !portrait ? 'mobile' : frame.height < 720 ? 'compact' : 'desktop';
+    const preparing = root.classList.contains('hy-ready-room');
+    const tall = frame.width < frame.height;
+    const portrait = tall && !preparing;
+    const profile = frame.height < 570 && !tall ? 'mobile' : frame.height < 720 ? 'compact' : 'desktop';
     const profileChanged = $('yg-playfield').dataset.stageProfile !== profile;
     $('yg-playfield').dataset.stageProfile = profile;
     root.classList.toggle('yg-portrait',portrait); root.classList.remove('yg-window-small');
     $('yg-playfield').inert = portrait; $('yg-rotation').hidden = !portrait; $('yg-window-hint').hidden = true;
     // Covers the measured 610 × 308 outer Safari view and the documented
     // 594 × 368–406 range without trying to infer the device model.
-    smallTableHint.hidden = smallTableHintDismissed || !touchPointer.matches || !frame.resetScroll
+    smallTableHint.hidden = preparing || smallTableHintDismissed || !touchPointer.matches || !frame.resetScroll
       || portrait || frame.width > 620 || frame.height > 410;
     document.body.classList.toggle('yg-keyboard',frame.keyboard);
     night.setViewport(frame);

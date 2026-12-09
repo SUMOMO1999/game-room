@@ -107,6 +107,20 @@ final_old_backup() {
   wait_new_backup_finished "$previous_invocation" 300 || return 1
   echo "Final stopped-service backup confirmed: $backup_invocation"
 }
+# Check space for the final backup and startup while the old game is still serving.
+if [ -n "$prior" ]; then
+  if ! systemd-run --quiet --wait --pipe --collect \
+    "--unit=game-room-capacity-$release_id" \
+    --property=User=game-room --property=Group=game-room \
+    "--property=WorkingDirectory=$release_dir" \
+    --property=EnvironmentFile=/etc/game-room/runtime.env \
+    --property=ProtectSystem=strict --property=NoNewPrivileges=true --property=RuntimeMaxSec=15 \
+    /opt/node/bin/node --input-type=module -e \
+    'import {checkScheduledBackupSpace} from "./scripts/scheduled-backup.mjs"; const capacity=checkScheduledBackupSpace(); console.log(JSON.stringify(capacity));'; then
+    echo 'Insufficient space for a verified backup and service restart; current service was not stopped' >&2
+    exit 1
+  fi
+fi
 systemctl stop game-room.service
 if [ -n "$prior" ]; then
   # Drain an old timer invocation without killing it, then require a distinct

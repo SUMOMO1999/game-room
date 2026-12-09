@@ -1,10 +1,18 @@
-import { items, activeAims, worksInPointsMatch } from './catalog.mjs';
-import { demand, draw, takeTool, has, battleRelics } from './table.mjs';
+import { items, activeAims, worksInPointsMatch, usesRouteRules } from './catalog.mjs';
+import { canMatchNeighbor, routePoolVersion } from './route-items.mjs';
+import { handcraftPoolVersion, usesHandcraft } from './handcraft.mjs';
+import { possibleEdits, editedHand } from './workshop.mjs';
+import { canPayTactic, spendTactic } from './survival-skills.mjs';
+import { usesExpandedPool } from './expanded-pool.mjs';
+import { chapterIndex, battlesPerChapter, demand, draw, takeTool, has, battleRelics } from './table.mjs';
+export const carryAvailable = (g,p)=>p.carryChapter!==chapterIndex(g) &&
+  (!g.scoreOnly || g.battle<g.settings.sections*battlesPerChapter(g));
+export const canCarry = c=>c && !c.copy && c.rank<=10 && c.id===c.suit+c.rank;
 
 const recycle = { recycle1: 2, recycle2: 3, recycle3: 4 };
 export function remaining(p, id) {
   if (id === 'adrenaline' && p.adrenaline) return 0;
-  if (items[id]?.duration === 'battle' && battleRelics(p).includes(items[id].effect)) return 0;
+  if (items[id]?.duration === 'battle' && battleRelics(p).includes(items[id].effect || id)) return 0;
   if (items[id]?.kind === 'tool') return p.tools.filter((x) => x === id).length;
   if (!has(p, id)) return 0;
   if (recycle[id]) return Math.max(0, recycle[id] - (p.used.recycle || 0));
@@ -13,9 +21,12 @@ export function remaining(p, id) {
 export function useEffect(g, p, m) {
   const item = Object.hasOwn(items, m.item) && items[m.item];
   demand(item && activeAims.has(item.aim) && remaining(p, item.id) > 0, '这个能力目前不能使用');
+  if (item.pool === routePoolVersion) demand(usesRouteRules(g.scoringVersion), '这个牌桌使用旧版技能');
+  if (item.key) demand(item.pool === handcraftPoolVersion ? usesHandcraft(g.scoringVersion) : usesExpandedPool(g.scoringVersion), '这桌未启用新版奖池');
   demand(!g.scoreOnly || worksInPointsMatch(item), '这件物品用于生存赛');
   demand(!p.choice, '这手牌已经提交');
   const id = item.effect || item.id;
+  demand(!p.waxed?.some(card => card === m.card || card === m.second), '封蜡牌可以照常亮出，组牌技能不能选它');
   if (item.duration === 'battle') {
     (p.boosts ??= []).push(id);
     takeTool(p, item.id);
@@ -26,7 +37,18 @@ export function useEffect(g, p, m) {
   const rank = m.rank,
     suit = m.suit;
   if (!['self', 'tool', 'vow'].includes(item.aim)) demand(a, '请选择自己的手牌');
-  switch (id) {
+  const original = [a,b].map(c=>c && [c.rank,c.suit]);
+  if (item.workshop) {
+    const patch=possibleEdits(item,p.hand,a,b);
+    demand(Array.isArray(patch), '请选择符合牌文的手牌');
+    p.hand = editedHand(item, p.hand, a, b, patch, item.workshop.createsCard ? 'copy' + ++g.copySeq : null);
+  } else if (item.carry) {
+    demand(carryAvailable(g,p) && canCarry(a), '本章可留一张原样的数字牌给下一战');
+    p.carryMark=a.id;
+  } else if (item.tactic==='active') {
+    demand(canPayTactic(item.key,p),'当前资源不满足发动条件');
+    spendTactic(item.key,p);
+  } else switch (id) {
     case 'recycle1':
     case 'recycle2':
     case 'recycle3': {
@@ -105,6 +127,10 @@ export function useEffect(g, p, m) {
     case 'adrenaline':
       p.adrenaline = true;
       break;
+    case 'route-sets-match':
+      demand(canMatchNeighbor(a, b), '请选择两张点数相邻的 2 到 K');
+      a.rank = b.rank;
+      break;
     case 'ruler':
       demand(
         b && Math.abs(a.rank - b.rank) === 1 && a.suit !== b.suit,
@@ -134,6 +160,14 @@ export function useEffect(g, p, m) {
       break;
     default:
       throw new Error('当前不能发动该能力');
+  }
+  if (usesExpandedPool(g.scoringVersion)) {
+    for (const [index,c] of [a,b].entries()) {
+      if (!c) continue;
+      if (c.rank!==original[index][0]) c.rankBy=item.id;
+      if (c.suit!==original[index][1]) c.suitBy=item.id;
+    }
+    if (id==='duplicate' || id==='makeAce') p.hand.at(-1).copyBy=item.id;
   }
   // A later transformation can invalidate a previously pinned defensive card.
   if (p.guard && !p.hand.some((c) => c.id === p.guard && c.rank >= 8)) p.guard = null;

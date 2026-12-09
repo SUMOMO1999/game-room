@@ -2,14 +2,19 @@ import { gamePath, entryStorageKey } from './entry-path.mjs';
 import { accountState, accountGeneration, onAccountChange, reportAuthFailure } from './account-client.mjs';
 import { storedGameType } from './games/types.mjs';
 import { createRoomActionIntent } from './platform/room-action-intent.mjs';
+import { isTemporaryGatewayFailure } from './platform/gateway-failure.mjs';
 
 const SESSION_PREFIX = entryStorageKey('friends-game-room.seat.');
 const RECENT_KEY = entryStorageKey('friends-game-room.recent-seats.v1');
-// The server pings every 20 seconds. Three silent intervals allow slow networks
-// without leaving a half-open reader permanently reported as connected.
-const STREAM_IDLE_MS = 60000;
+// Keep two server heartbeats and a short jitter allowance before replacing a
+// half-open stream. Healthy play refreshes the deadline with its own events.
+const STREAM_IDLE_MS = 23000;
 const REQUEST_TIMEOUT_MS = 10000;
-const streamTimeout = error => ['STREAM_OPEN_TIMEOUT', 'STREAM_RESPONSE_TIMEOUT', 'STREAM_IDLE_TIMEOUT'].includes(error?.code);
+const streamTimeout = error => ['STREAM_OPEN_TIMEOUT', 'STREAM_RESPONSE_TIMEOUT', 'STREAM_FIRST_VIEW_TIMEOUT', 'STREAM_IDLE_TIMEOUT'].includes(error?.code);
+const retrySeconds = value => {
+  const seconds = Number(value);
+  return Number.isFinite(seconds) && seconds > 0 && seconds <= 86400 ? Math.ceil(seconds) : null;
+};
 // Race the deadline as well as aborting the transport: a stalled body or a
 // source that ignores AbortSignal must still release its page-owned controls.
 async function boundedRequest(operation, controller, timeoutError) {
@@ -32,6 +37,9 @@ onAccountChange(() => {
 const unified = () => accountState().mode !== 'legacy';
 const superseded = () => new DOMException('登录或房间状态已更新，请重新进入。', 'AbortError');
 const knownSeat = seat => { try { storedGameType(seat?.gameType); return true; } catch { return false; } };
+class RoomGatewayUnavailable extends Error {
+  constructor() { super('房间连接暂时中断，请稍后查看结果。'); }
+}
 
 export function normalizeCode(value) { return String(value || '').trim().toUpperCase(); }
 export function loadMembership(code) {
@@ -87,15 +95,19 @@ async function rawApi(path, { method = 'GET', token, body, signal, onFailureStat
   try { data = await response.json(); }
   catch {
     if (signal?.aborted || epoch !== accountGeneration()) throw superseded();
-    const error = Object.assign(new Error('房间响应暂时无法确认，请稍后重试。'), { status: response.status === 401 ? 401 : 503 });
+    // A dropped successful response body can follow a committed action.
+    // Only an observed HTTP failure status has authority over the login.
+    const error = Object.assign(new Error('房间响应暂时无法确认，请稍后重试。'), {
+      code: 'ROOM_RESPONSE_UNCONFIRMED', ...(!response.ok ? { status: response.status } : {}),
+    });
     throw error;
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) data = {};
   if (signal?.aborted || epoch !== accountGeneration()) throw superseded();
   if (!response.ok) {
-    const retryAfter = Number(data.retryAfter || response.headers.get('Retry-After'));
+    if (isTemporaryGatewayFailure(response, data)) throw new RoomGatewayUnavailable();
     const error = Object.assign(new Error(data.error || data.message || '暂时无法连接房间。'), { status: response.status, code: data.code,
-      retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 && retryAfter <= 86400 ? Math.ceil(retryAfter) : null,
+      retryAfter: retrySeconds(data.retryAfter || response.headers.get('Retry-After')),
       ...(data.code==='PREVIEW_RATE_LIMIT'?{minIntervalMs:data.minIntervalMs,nextAllowedAt:data.nextAllowedAt}:{}) });
     throw error;
   }
@@ -112,8 +124,16 @@ export async function api(path, { method = 'GET', token, body, signal } = {}) {
   const writing = !['GET', 'HEAD'].includes(method);
   let responseFailureStatus = null;
   try {
-    const data = await boundedRequest(() => rawApi(path, { method, token, body, signal: controller.signal,
-      onFailureStatus: status => { responseFailureStatus = status; } }), controller, () => {
+    const send = () => rawApi(path, { method, token, body, signal: controller.signal,
+      onFailureStatus: status => { responseFailureStatus = status; } });
+    const data = await boundedRequest(async () => {
+      try { return await send(); }
+      catch (error) {
+        if (writing || !(error instanceof RoomGatewayUnavailable)) throw error;
+        responseFailureStatus = null;
+        return send();
+      }
+    }, controller, () => {
       const status = responseFailureStatus ?? (writing ? null : 503);
       const message = status === 401 ? '登录已过期，请重新登录后继续。' : responseFailureStatus !== null
         ? '房间暂时无法确认这次请求，请稍后重试。' : writing
@@ -144,20 +164,23 @@ export class RoomClient {
     this.actionIntent = null; this.actionInFlight = false;
     this.keepBackgroundStream = keepBackgroundStream;
     this.streamLastActivityAt = 0; this.foregroundRecoveryNeeded = false;
-    this.autoReconnectBlocked = false; this.lifecycleRemovers = [];
-    if (keepBackgroundStream && globalThis.document?.addEventListener && globalThis.window?.addEventListener) {
-      const resume = () => {
-        if (this.stopped || document.hidden || this.autoReconnectBlocked) return;
-        // Keep a healthy transport across task switching. Only a missing,
-        // expired or suspended read is replaced; no business action is retried.
-        if (!this.controller || this.controller.signal.aborted || this.foregroundRecoveryNeeded
-            || this.streamLastActivityAt && Date.now() - this.streamLastActivityAt >= STREAM_IDLE_MS) this.connect();
-      };
-      for (const [target, event] of [[document, 'visibilitychange'], [window, 'pageshow'], [window, 'focus'], [window, 'online']]) {
-        target.addEventListener(event, resume);
-        this.lifecycleRemovers.push(() => target.removeEventListener(event, resume));
-      }
+    this.streamFailures = 0; this.retryNotBefore = 0; this.autoReconnectBlocked = false;
+    this.linkInterrupted = false;
+    this.lifecycleRemovers = [];
+    const win = globalThis.window, doc = globalThis.document;
+    const resume = () => {
+      if (this.stopped || !this.streamGeneration || doc?.hidden || this.autoReconnectBlocked || Date.now() < this.retryNotBefore) return;
+      if (this.linkInterrupted || !this.controller || this.controller.signal.aborted
+          || this.foregroundRecoveryNeeded || this.streamLastActivityAt && Date.now() - this.streamLastActivityAt >= STREAM_IDLE_MS) this.connect();
+    };
+    const wakeEvents = [[win, 'online'], [doc, 'visibilitychange'], [doc, 'resume'], [win, 'pageshow'], [win, 'focus']];
+    for (const [target, event] of wakeEvents) {
+      target?.addEventListener?.(event, resume);
+      this.lifecycleRemovers.push(() => target?.removeEventListener?.(event, resume));
     }
+    const markInterrupted = () => { this.linkInterrupted = true; };
+    win?.addEventListener?.('offline', markInterrupted);
+    this.lifecycleRemovers.push(() => win?.removeEventListener?.('offline', markInterrupted));
     this.unsubscribeAccount = onAccountChange((account) => {
       if (this.stopped || this.accountEpoch === accountGeneration()) return;
       this.stop(); this.view = null; this.onConnection('offline');
@@ -183,8 +206,8 @@ export class RoomClient {
     return this.view;
   }
   receive(view, epoch = this.epoch()) {
-    if (!this.live(epoch) || !view || view.roomCode !== this.code || view.selfId !== this.membership.playerId) return;
-    if (this.view && view.revision < this.view.revision) return;
+    if (!this.live(epoch) || !view || view.roomCode !== this.code || view.selfId !== this.membership.playerId) return false;
+    if (this.view && view.revision < this.view.revision) return true;
     const previewFence=value=>JSON.stringify([value?.roomId,value?.matchId,value?.phase,value?.game?.revision,value?.game?.turnPlayerId]);
     const previewChanged=previewFence(view)!==previewFence(this.view);
     if(previewChanged) {this.resetPreview({notify:false});this.previewSequences.clear();}
@@ -199,6 +222,7 @@ export class RoomClient {
     // Clear only after the new authority has rendered. Publishing null first
     // briefly restores the previous committed table underneath a live draft.
     if(previewChanged) this.onPreview?.(null);
+    return true;
   }
   resetPreview({notify=true}={}) {
     this.previewGeneration++;
@@ -270,9 +294,9 @@ export class RoomClient {
       if (!this.live(epoch) || error.name === 'AbortError') throw superseded();
       // A missing response may follow a committed action. Reconcile by reading;
       // only a new explicit player action may submit another business write.
-      if (!error.status || error.status === 409) {
+      if (!error.status || [409, 500, 502, 504].includes(error.status)) {
         await this.refresh();
-        if (!error.status) error.message = '操作结果未确认，已刷新牌局。请查看当前牌面后再操作。';
+        if (error.status !== 409) error.message = '操作结果未确认，已刷新牌局。请查看当前牌面后再操作。';
       }
       throw error;
     }
@@ -295,7 +319,7 @@ export class RoomClient {
       try { data = await this.request(`/api/rooms/${this.code}/actions`, { method: 'POST', token: this.membership.token, body }, epoch); }
       catch (error) {
         if (!this.live(epoch) || [401, 503].includes(error.status) || error.name === 'AbortError') throw error;
-        if (!error.status || error.status === 409) {
+        if (!error.status || [409, 500, 502, 504].includes(error.status)) {
           await this.refresh();
           const receipt = this.view?.actionReceipts?.find(entry => entry.requestId === body.requestId);
           if (receipt?.status === 'committed') return this.view;
@@ -313,19 +337,38 @@ export class RoomClient {
     } finally { this.actionInFlight = false; }
   }
   connect() {
-    if (this.stopped || this.accountEpoch !== accountGeneration()) return;
+    if (this.stopped || this.accountEpoch !== accountGeneration() || Date.now() < this.retryNotBefore) return;
     this.controller?.abort(); clearTimeout(this.retryTimer); this.retryTimer = null;
     const controller = new AbortController(); this.controller = controller;
     const streamGeneration = ++this.streamGeneration;
+    this.linkInterrupted = false;
     this.foregroundRecoveryNeeded = false; this.streamLastActivityAt = 0; this.autoReconnectBlocked = false;
+    this.retryNotBefore = 0;
     const epoch = this.epoch();
     this.onConnection('connecting');
     this.readStream(controller, epoch, streamGeneration).catch(error => {
       if ((controller.signal.aborted && !streamTimeout(error)) || !this.live(epoch) || streamGeneration !== this.streamGeneration) return;
+      this.controller = null;
       this.onConnection('offline');
       this.resetPreview();
-      if ([401, 503, 404,429].includes(error.status)) { this.autoReconnectBlocked = true; this.onError(error); return; }
-      this.retryTimer = setTimeout(() => { if (this.live(epoch)) this.connect(); }, 2000);
+      if (!this.live(epoch) || streamGeneration !== this.streamGeneration) return;
+      if ([401, 403, 404, 503].includes(error.status) || (error.status === 429 && !error.retryAfter)) {
+        this.autoReconnectBlocked = true;
+        this.onError(error);
+        return;
+      }
+      // A reconnect is read-only. Spread simultaneous retries after an outage
+      // and honor the server's limit even if the browser also emits "online".
+      const failures = this.streamFailures++;
+      const delay = failures === 0 ? 250 : Math.min(12000, 750 * 2 ** Math.min(failures, 4));
+      const limited = error.status === 429 ? error.retryAfter * 1000 : 0;
+      if (limited) this.retryNotBefore = Date.now() + limited;
+      this.retryTimer = setTimeout(() => {
+        if (!this.live(epoch) || streamGeneration !== this.streamGeneration) return;
+        this.retryNotBefore = 0;
+        this.connect();
+      }, Math.max(delay, limited) + Math.floor(Math.random() * 250));
+      this.retryTimer?.unref?.();
     });
   }
   async readStream(controller, epoch = this.epoch(), streamGeneration = this.streamGeneration) {
@@ -344,7 +387,8 @@ export class RoomClient {
         let data;
         try {
           data = await boundedRequest(() => response.json(), controller,
-            () => Object.assign(new Error('房间连接暂时无法确认，请重新连接。'), { code: 'STREAM_RESPONSE_TIMEOUT', status: response.status }));
+            () => Object.assign(new Error('房间连接暂时无法确认，请重新连接。'), { code: 'STREAM_RESPONSE_TIMEOUT', status: response.status,
+              retryAfter: retrySeconds(response.headers?.get('Retry-After')) }));
         } catch (error) {
           if (error.code === 'STREAM_RESPONSE_TIMEOUT') {
             if (isUnified && [401, 503].includes(error.status)) reportAuthFailure(error);
@@ -354,36 +398,34 @@ export class RoomClient {
         }
         if (!data || typeof data !== 'object' || Array.isArray(data)) data = {};
         if (!valid()) throw superseded();
-        const error = Object.assign(new Error(data.error || '房间连接已失效。'), { status: response.status });
+        if (isTemporaryGatewayFailure(response, data)) throw new RoomGatewayUnavailable();
+        const error = Object.assign(new Error(data.error || '房间连接已失效。'), { status: response.status,
+          retryAfter: retrySeconds(data.retryAfter || response.headers?.get('Retry-After')) });
         if (isUnified && [401, 503].includes(error.status)) reportAuthFailure(error);
         throw error;
       }
     } finally { this.requests.delete(controller); }
     const reader = response.body.getReader(); const decoder = new TextDecoder(); let pending = '';
-    let idleTimer = null, rejectRead = null;
+    let idleTimer = null, firstViewTimer = null, rejectRead = null, ready = false;
     const abortRead = () => rejectRead?.(superseded());
+    const expire = code => {
+      if (!valid()) return;
+      if (this.keepBackgroundStream && globalThis.document?.hidden) { this.foregroundRecoveryNeeded = true; return; }
+      // Reject before aborting so this follows the read-only retry path.
+      rejectRead?.(Object.assign(new Error('房间连接暂时没有回应，正在重新连接。'), { code }));
+      controller.abort();
+    };
     const renewDeadline = () => {
       clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => {
-        if (!valid()) return;
-        if (this.keepBackgroundStream && globalThis.document?.hidden) {
-          // Mobile browsers may suspend JS and reads together. Do not close
-          // an otherwise retained stream merely because this tab is hidden.
-          this.foregroundRecoveryNeeded = true;
-          return;
-        }
-        // Reject before aborting, so this transport timeout uses the ordinary
-        // read-only reconnect path instead of looking like intentional stop().
-        rejectRead?.(Object.assign(new Error('房间连接暂时没有回应，正在重新连接。'), { code: 'STREAM_IDLE_TIMEOUT' }));
-        controller.abort();
-      }, STREAM_IDLE_MS);
+      idleTimer = setTimeout(() => expire('STREAM_IDLE_TIMEOUT'), STREAM_IDLE_MS);
       idleTimer?.unref?.();
     };
     this.requests.add(controller);
     controller.signal.addEventListener('abort', abortRead);
     try {
       renewDeadline();
-      this.onConnection('online');
+      firstViewTimer = setTimeout(() => expire('STREAM_FIRST_VIEW_TIMEOUT'), REQUEST_TIMEOUT_MS);
+      firstViewTimer?.unref?.();
       while (valid()) {
         const { value, done } = await new Promise((resolve, reject) => {
           rejectRead = reject;
@@ -422,7 +464,12 @@ export class RoomClient {
             else if(event==='voice'){if(isUnified&&this.onVoice&&parsed.roomId===this.view?.roomId)this.onVoice(parsed);}
             else if (event === 'chat') {
               if (isUnified && this.view?.roomId && parsed.roomId === this.view.roomId) this.onChat(parsed);
-            } else this.receive(parsed.view || parsed, epoch);
+            } else if (this.receive(parsed.view || parsed, epoch) && !ready && valid()) {
+              ready = true;
+              clearTimeout(firstViewTimer);
+              this.streamFailures = 0;
+              this.onConnection('online');
+            }
           }
         }
         // A page of 100 chat messages can exceed 64 KiB. Keep a bounded 1 MiB
@@ -430,7 +477,8 @@ export class RoomClient {
         if (pending.length > 1048576) throw new Error('房间消息格式无效。');
       }
     } finally {
-      clearTimeout(idleTimer); controller.signal.removeEventListener('abort', abortRead);
+      clearTimeout(firstViewTimer); clearTimeout(idleTimer);
+      controller.signal.removeEventListener('abort', abortRead);
       this.requests.delete(controller);
       // A source whose cancel promise hangs must not prevent the reconnect.
       reader.cancel().catch(() => {}); reader.releaseLock();

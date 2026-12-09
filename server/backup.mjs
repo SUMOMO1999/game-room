@@ -279,23 +279,53 @@ export async function backupStore({ sourcePath, destinationPath, key, now = Date
   }
 }
 
+function signedBackupManifest(db, key) {
+  if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error('Recovery requires the existing 32-byte encryption key');
+  const encoded = db.prepare('SELECT value FROM game_metadata WHERE name=?').get('backup-manifest')?.value;
+  const parsed = JSON.parse(encoded ?? 'null');
+  if (!parsed || typeof parsed !== 'object') throw new Error('Backup manifest missing');
+  const { signature, ...manifest } = parsed;
+  const expected = sign(key, manifest);
+  if (typeof signature !== 'string' || !/^[a-f0-9]{64}$/.test(signature)
+      || !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
+      || manifest.format !== 1 || manifest.keyId !== encryptionKeyId(key)
+      || !Number.isSafeInteger(manifest.createdAt) || manifest.createdAt < 0
+      || !Number.isSafeInteger(manifest.recordCount) || manifest.recordCount < 0
+      || !/^[a-f0-9]{64}$/.test(manifest.digest ?? '') || manifest.authSessionsIncluded !== false
+      || ![RECOVERY_SCOPES, HYAKKI_RECOVERY_SCOPES, SCORE_RECOVERY_SCOPES, DRAWING_RECOVERY_SCOPES, HISTORY_RECOVERY_SCOPES, CHAT_RECOVERY_SCOPES, LEGACY_RECOVERY_SCOPES].some((scopes) => JSON.stringify(manifest.scopes) === JSON.stringify(scopes))) throw new Error('Backup manifest verification failed');
+  return manifest;
+}
+
+/** Verify the signed artifact and every encrypted row without re-running game restore logic. */
+export function verifyBackupForRetention({ sourcePath, key }) {
+  checkSource(sourcePath);
+  const db = openRead(sourcePath);
+  try {
+    db.exec('BEGIN');
+    const manifest = signedBackupManifest(db, key);
+    const scopes = new Set(manifest.scopes);
+    const digest = createHash('sha256').update('[');
+    let count = 0;
+    for (const row of db.prepare(SELECT).iterate()) {
+      if (!scopes.has(scopeOf(row))) throw new Error('Backup manifest verification failed');
+      if (count++) digest.update(',');
+      digest.update(JSON.stringify(row));
+    }
+    if (count !== manifest.recordCount || digest.update(']').digest('hex') !== manifest.digest) {
+      throw new Error('Backup manifest verification failed');
+    }
+    return manifest;
+  } finally { db.close(); }
+}
+
 export function verifyBackup({ sourcePath, key, gameRegistry } = {}) {
   checkSource(sourcePath);
   const db = openRead(sourcePath);
   try {
     const rows = checkedRows(db, key, { artifact: true, gameRegistry });
-    const encoded = db.prepare('SELECT value FROM game_metadata WHERE name=?').get('backup-manifest')?.value;
-    const parsed = JSON.parse(encoded ?? 'null');
-    if (!parsed || typeof parsed !== 'object') throw new Error('Backup manifest missing');
-    const { signature, ...manifest } = parsed;
-    const expected = sign(key, manifest);
-    if (typeof signature !== 'string' || !/^[a-f0-9]{64}$/.test(signature)
-      || !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
-      || manifest.format !== 1 || manifest.keyId !== encryptionKeyId(key)
-      || manifest.recordCount !== rows.length || manifest.digest !== digestRows(rows)
-      || manifest.authSessionsIncluded !== false
-      || ![RECOVERY_SCOPES, HYAKKI_RECOVERY_SCOPES, SCORE_RECOVERY_SCOPES, DRAWING_RECOVERY_SCOPES, HISTORY_RECOVERY_SCOPES, CHAT_RECOVERY_SCOPES, LEGACY_RECOVERY_SCOPES].some((scopes) => JSON.stringify(manifest.scopes) === JSON.stringify(scopes))
-      || rows.some((row) => !manifest.scopes.includes(scopeOf(row)))) throw new Error('Backup manifest verification failed');
+    const manifest = signedBackupManifest(db, key);
+    if (manifest.recordCount !== rows.length || manifest.digest !== digestRows(rows)
+        || rows.some((row) => !manifest.scopes.includes(scopeOf(row)))) throw new Error('Backup manifest verification failed');
     return { manifest, rows, chatIncluded: manifest.scopes.includes('room-chat'),
       historyIncluded: manifest.scopes.includes('game-history') && manifest.scopes.includes('history-index'),
       scoresIncluded: ['game-score-ledger', 'game-score-balances', 'game-score-meta'].every(scope => manifest.scopes.includes(scope)),

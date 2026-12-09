@@ -1,7 +1,8 @@
 import { tablePrompt } from './table/prompt.mjs';
-import { GOODS, getCard } from './presentation-content.mjs';
+import { GOODS, getCard, expansionAsset } from './presentation-content.mjs';
 import { renderCard, renderCardBack, renderGoodsIcon } from './digital-card-ui.mjs';
-import { choiceModel, buildChoiceSelection, defaultChoiceInput, knownCards, cardKey, goodsTotal, stockQualityOptions } from './game-ui-model.mjs';
+import { assetPath } from './content/manifest.mjs';
+import { choiceModel, buildChoiceSelection, defaultChoiceInput, knownCards, cardKey, goodsTotal, stockQualityOptions, needsTemporarySlot } from './game-ui-model.mjs';
 import { decisionContext } from './game-dialog-ui.mjs';
 
 const esc=value=>String(value??'').replace(/[&<>"']/gu,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
@@ -39,6 +40,18 @@ export function renderTableActionDraft({source,heading,secondary='',description,
 }
 export function renderMaterialTarget({label,fields,disabled=false,selected=false,renderAction=action}){
   return renderAction('draft-value',esc(label),fields,disabled,`hy-material-player${selected?' is-selected':''}`);
+}
+
+function materialPiece(icon, label, count, detail = '') {
+  return `<span class="hy-material-piece">${icon}<strong>${esc(label)}</strong>${count ? `<b>×${count}</b>` : ''}${detail ? `<small>${esc(detail)}</small>` : ''}</span>`;
+}
+
+function materialPreview(outgoing, incoming) {
+  return `<div class="hy-material-preview" aria-live="polite">${outgoing}<span class="hy-material-arrow" aria-hidden="true">→</span>${incoming}</div>`;
+}
+
+function materialSlot(label, piece, action = '') {
+  return `<div class="hy-material-slot"><div><span>${label}</span>${action}</div>${piece}</div>`;
 }
 
 /** C06's two local steps still submit the original, authoritative exchange pair. */
@@ -86,8 +99,20 @@ export function updateNativeChoice(pending,draft,type,fields){
     const selected=next.cardIds??[];
     next.cardIds=selected.includes(fields.id)?selected.filter(id=>id!==fields.id):selected.length<model.maximum?[...selected,fields.id]:selected;
   }else if(type==='quantity'&&model.type==='goods'&&Object.hasOwn(model.stock,fields.id)){
-    const value=(next.goods?.[fields.id]??0)+fields.delta;
-    if(Number.isInteger(value)&&value>=0&&value<=model.stock[fields.id]&&(fields.delta<0||goodsTotal(next.goods)<model.maximum))next.goods={...zeros(),...next.goods,[fields.id]:value};
+    const {id,delta,quality}=fields;
+    if (![1,-1].includes(delta) || delta>0 && goodsTotal(next.goods)>=model.maximum) return next;
+    const selected=next.goods?.[id]??0;
+    if (model.refined) {
+      const grade=stockQualityOptions({goods:model.stock,refined:model.refined},id).find(option=>
+        quality===(option.refined?'refined':'ordinary'));
+      if (!grade) return next;
+      const refined=next.refined?.[id]??0;
+      const after=(grade.refined?refined:selected-refined)+delta;
+      if (after<0 || after>grade.count) return next;
+      if (grade.refined) next.refined={...next.refined,[id]:after};
+    }
+    const value=selected+delta;
+    if(value>=0&&value<=model.stock[id])next.goods={...next.goods,[id]:value};
   }else if(type==='exchange'&&model.type==='exchange'&&['ownGoodId','otherGoodId'].includes(fields.field)){
     const own=fields.field==='ownGoodId',quality=own?'ownRefined':'otherRefined';
     if((own?model.own:model.other).includes(fields.id)){
@@ -113,6 +138,13 @@ export function nativeSelectionText(pending,game,draft,name){
     const to=option.toGoodsId;
     return `交回全部${goodName(from)}${count}件${clearQuality} → 换入${goodName(to)}${count}件。你的${goodName(from)}归零、${goodName(to)}${own[to]??0}→${(own[to]??0)+count}件；公库${goodName(to)}剩${(game.bankGoods[to]??0)-count}件。`;
   }
+  if(model.type==='goods' && model.refined){
+    const pieces=GOODS.flatMap(({id,name})=>{
+      const fine=draft.refined?.[id]??0, ordinary=(draft.goods?.[id]??0)-fine;
+      return [ordinary&&`${name}×${ordinary}`,fine&&`精制${name}×${fine}`].filter(Boolean);
+    });
+    return `${goodsTotal(draft.goods)}/${model.maximum}件${pieces.length?' · '+pieces.join('、'):''}`;
+  }
   if(model.type==='goods')return `${model.raw?'保留':'已选'}${goodsTotal(draft.goods)}件：${GOODS.filter(good=>draft.goods?.[good.id]).map(good=>`${good.name}×${draft.goods[good.id]}`).join('、')||'无'}${model.raw?`；${goodsTotal(model.stock)-goodsTotal(draft.goods)}件退公库`:''}`;
   if(model.type==='cards')return `已选${draft.cardIds?.length??0}/${model.minimum===model.maximum?model.minimum:`${model.minimum}～${model.maximum}`}张：${draft.cardIds?.map(cardName).join('、')||'点实际手牌选择'}`;
   if(model.type==='exchange')return draft.ownGoodId&&draft.otherGoodId?`交出${draft.ownRefined?'精制':''}${goodName(draft.ownGoodId)}1件，换取${draft.otherRefined?'精制':''}${goodName(draft.otherGoodId)}1件。`:'分别点选双方各一件库存。';
@@ -136,7 +168,7 @@ function materialCard(card,selected,disabled,type,fields,caption=''){
   return chooseAction('native-select',`${renderCard(card,{interactive:false})}${caption?`<span class="hy-material-caption">${esc(caption)}</span>`:''}`,{type,...fields},disabled,`hy-material-card${selected?' is-selected':''}`).replace('<button ',`<button aria-pressed="${!!selected}" aria-label="${esc(getCard(card.definitionId??card.id).name)}" data-material-card="${esc(cardKey(card))}" `);
 }
 function goodsObject(id,selected,disabled,type,fields,caption=''){
-  return chooseAction('native-select',`${renderGoodsIcon(id)}<strong>${goodName(id)}</strong>${caption?`<small>${esc(caption)}</small>`:''}`,{type,...fields},disabled,`hy-material-good${selected?' is-selected':''}`).replace('<button ',`<button data-material-good="${esc(id)}" `);
+  return chooseAction('native-select',`${renderGoodsIcon(id)}<strong>${goodName(id)}</strong>${caption?`<small>${esc(caption)}</small>`:''}`,{type,...fields},disabled,`hy-material-good${selected?' is-selected':''}`).replace('<button ',`<button data-material-good="${esc(id)}" aria-pressed="${!!selected}" `);
 }
   const model=modelOverride??choiceModel(pending),cards=knownCards(game),self=game.players.find(player=>player.id===selfId);
   const owned=new Set([...(self?.hand??[]),...(self?.tools??[])].flatMap(card=>[cardKey(card),card.ref].filter(Boolean)));
@@ -153,25 +185,42 @@ function goodsObject(id,selected,disabled,type,fields,caption=''){
   }).join('');
   const exchange=nativeExchangeState(pending,draft);
   if(exchange){
-    const owner=game.players.find(player=>player.id===pending.actorId),stock=owner?.goods??{};
+    const owner=game.players.find(player=>player.id===pending.actorId);
+    const stock=owner?.goods??{};
     if(exchange.step==='from'){
       const sources=GOODS.filter(good=>stock[good.id]>0);
-      return `<section class="hy-exchange-stage" data-exchange-step="from"><p class="hy-exchange-instruction">1 · 选择交出的货物，整类全部换出</p><div class="hy-exchange-options">${sources.map(good=>{
+      return `<section class="hy-exchange-stage" data-exchange-step="from"><h3>交出整类</h3><div class="hy-exchange-options" role="group" aria-label="选择交出的货物">${sources.map(good=>{
         const possible=exchange.options.some(option=>option.fromGoodsId===good.id);
-        return goodsObject(good.id,exchange.fromGoodsId===good.id,disabled||!possible,'exchange-source',{id:good.id},possible?`交出全部${stock[good.id]}件`:`${stock[good.id]}件 · 公库无足量异种`);
-      }).join('')}</div>${sources.length?'':'<p class="hy-material-chosen">你没有货物可交换。</p>'}</section>`;
+        return goodsObject(good.id,exchange.fromGoodsId===good.id,disabled||!possible,'exchange-source',{id:good.id},`×${stock[good.id]}${possible?'':' · 缺货'}`);
+      }).join('')}</div>${sources.length?'':'<p class="hy-material-chosen">货摊没有存货</p>'}</section>`;
     }
-    const count=stock[exchange.fromGoodsId]??0;
-    return `<section class="hy-exchange-stage" data-exchange-step="to"><div class="hy-exchange-source"><strong>交出全部${goodName(exchange.fromGoodsId)}${count}件</strong>${chooseAction('native-select','改选交出',{type:'exchange-back'},disabled,'hy-exchange-back')}</div><p class="hy-exchange-instruction">2 · 选择换入的另一类，共${count}件</p><div class="hy-exchange-options">${GOODS.filter(good=>Object.hasOwn(stock,good.id)).map(good=>{
-      const index=exchange.options.findIndex(option=>option.fromGoodsId===exchange.fromGoodsId&&option.toGoodsId===good.id),available=game.bankGoods[good.id]??0;
-      const caption=good.id===exchange.fromGoodsId?'不能换回同种货物':index<0?`公库${available}件 · 不足${count}件`:`换入${count}件 · 公库${available}件`;
+    const from=exchange.fromGoodsId;
+    const count=stock[from]??0;
+    const refined=owner?.refined?.[from]??0;
+    const selected=exchange.options[draft.optionIndex];
+    const to=selected?.fromGoodsId===from ? selected.toGoodsId : null;
+    const outgoing=materialPiece(renderGoodsIcon(from),goodName(from),count,refined?`精制${refined}件退为普通`:'');
+    const incoming=to ? materialPiece(renderGoodsIcon(to),goodName(to),count) : materialPiece('','点公共货栈',count);
+    const reselect=chooseAction('native-select','改选',{type:'exchange-back'},disabled,'hy-exchange-back');
+    return `<section class="hy-exchange-stage" data-exchange-step="to">${materialPreview(materialSlot('交出',outgoing,reselect),materialSlot('换入',incoming))}
+    <div class="hy-exchange-options" role="group" aria-label="选择换入的货物">${GOODS.filter(good=>Object.hasOwn(stock,good.id)).map(good=>{
+      const index=exchange.options.findIndex(option=>option.fromGoodsId===from&&option.toGoodsId===good.id);
+      const available=game.bankGoods[good.id]??0;
+      const caption=good.id===from?'同种':index<0?`库存${available} · 不足`:`×${count} · 库存${available}`;
       return goodsObject(good.id,index>=0&&draft.optionIndex===index,disabled||index<0,'option',{index},caption);
     }).join('')}</div></section>`;
   }
-  if(model.type==='goods')return GOODS.filter(good=>model.stock[good.id]>0).map(good=>{
-    const count=draft.goods?.[good.id]??0;
-    return `<article data-material-good="${good.id}" class="hy-material-quantity${count?' is-selected':''}">${renderGoodsIcon(good.id)}<strong>${good.name}</strong><small>${model.raw?'共':'可选'}${model.stock[good.id]}件</small><div>${chooseAction('native-select','−',{type:'quantity',id:good.id,delta:-1},disabled||count===0)}<b aria-live="polite">${count}</b>${chooseAction('native-select','＋',{type:'quantity',id:good.id,delta:1},disabled||count===model.stock[good.id]||goodsTotal(draft.goods)>=model.maximum||!canIncreaseGood(good.id))}</div></article>`;
-  }).join('');
+  if(model.type==='goods'){
+    const rows=GOODS.flatMap(({id,name})=>stockQualityOptions({goods:model.stock,refined:model.refined},id).map(grade=>{
+    const quality=grade.refined===undefined?null:grade.refined?'refined':'ordinary';
+    const fine=draft.refined?.[id]??0,total=draft.goods?.[id]??0;
+    const selected=grade.refined?fine:total-fine;
+    const field={type:'quantity',id,...(quality?{quality}:{})};
+    const caption=quality?(grade.refined?'精制':'普通'):(model.raw?'共':'可选');
+    return `<article data-material-good="${id}"${quality?` data-material-quality="${quality}"`:''} class="hy-material-quantity${selected?' is-selected':''}">${renderGoodsIcon(id)}<strong>${name}</strong><small>${caption}${grade.count}件</small><div>${chooseAction('native-select','−',{...field,delta:-1},disabled||selected===0)}<b aria-live="polite">${selected}</b>${chooseAction('native-select','＋',{...field,delta:1},disabled||selected>=grade.count||goodsTotal(draft.goods)>=model.maximum||!canIncreaseGood(id))}</div></article>`;
+    })).join('');
+    return model.refined ? `<div class="hy-material-options hy-material-options--quantities hy-graded-cargo" role="group" aria-label="选择交出的货物">${rows}</div>` : rows;
+  }
   if(model.type==='cards')return model.cardIds.filter(id=>!owned.has(id)).map(id=>cards.get(id)?materialCard(cards.get(id),draft.cardIds?.includes(id),disabled,'card',{id}):'').join('');
   if(model.type==='exchange'){
     const peer=game.players.find(player=>player.id===(pending.borrowedTargetId??pending.targetId))
@@ -186,12 +235,20 @@ function goodsObject(id,selected,disabled,type,fields,caption=''){
     return `<div class="hy-material-steps" data-material-flow="exchange"><section class="hy-material-step" data-material-step="own"><h3>${esc(model.ownLabel??'交出自己的1件')}</h3><div class="hy-material-options">${model.own.map(id=>material(id,'ownGoodId','ownRefined',self,true)).join('')}</div></section><section class="hy-material-step" data-material-step="other"><h3>${esc(model.otherLabel??'换取对方的1件')}</h3><div class="hy-material-options">${model.other.map(id=>material(id,'otherGoodId','otherRefined',peer,false)).join('')}</div></section></div>`;
   }
   if(model.type==='payment-good'){
-    const selected=model.payments[draft.paymentIndex],selectedCard=selected?cards.get(selected.cardId):null;
+    const selected=model.payments[draft.paymentIndex];
+    const selectedCard=selected?cards.get(selected.cardId):null;
+    const face=selectedCard?getCard(selectedCard.definitionId??selectedCard.id):null;
     const ownedPayments=model.payments.filter(payment=>owned.has(payment.cardId));
     const zones=[...new Set(ownedPayments.map(payment=>payment.zone==='tool'?'已装备道具':'手牌'))];
-    const paymentNote=selectedCard?`已选费用：${getCard(selectedCard.definitionId??selectedCard.id).name}；确认后弃掉。`:zones.length?`从下方${zones.join('或')}中选1张作为费用。`:'选择1张牌作为费用。';
+    const art=face?.artPath ? expansionAsset(face.artPath) : assetPath(face?.artId??'card-back');
+    const cardMark=`<span class="hy-payment-card-mark" aria-hidden="true"><img src="${esc(art)}" alt="" draggable="false"></span>`;
+    const paymentLabel=face?.name??(zones.length?`选${zones.join('或')}`:'选费用牌');
+    const payment=materialPiece(cardMark,paymentLabel);
+    const good=draft.goodId;
+    const fee=needsTemporarySlot(self,1)?'临时格另付2两':'';
+    const incoming=good ? materialPiece(renderGoodsIcon(good),goodName(good),1,fee) : materialPiece('','点公共货栈',1,fee);
     const otherPayments=model.payments.map((payment,index)=>({payment,index})).filter(({payment})=>!owned.has(payment.cardId));
-    return `<div class="hy-material-steps" data-material-flow="payment-good"><section class="hy-material-step" data-material-step="good"><h3>取得公库的1件货物</h3><div class="hy-material-options">${model.goods.map(id=>goodsObject(id,draft.goodId===id,disabled,'good',{id},`公库${game.bankGoods[id]}件`)).join('')}</div></section><section class="hy-material-step" data-material-step="payment"><h3>支付1张牌</h3><p class="hy-material-payment-note">${esc(paymentNote)}</p>${otherPayments.length?`<div class="hy-material-payment-cards">${otherPayments.map(({payment,index})=>cards.get(payment.cardId)?materialCard(cards.get(payment.cardId),draft.paymentIndex===index,disabled,'payment',{index},'作为费用弃掉'):'').join('')}</div>`:''}</section></div>`;
+    return `<div class="hy-payment-materials" data-material-flow="payment-good">${materialPreview(materialSlot('弃1张',payment),materialSlot('换入',incoming))}<div class="hy-material-options" data-material-step="good" role="group" aria-label="选择取得的货物">${model.goods.map(id=>goodsObject(id,draft.goodId===id,disabled,'good',{id},`库存${game.bankGoods[id]}`)).join('')}</div><div class="hy-material-payment-cards" data-material-step="payment">${otherPayments.map(({payment,index})=>cards.get(payment.cardId)?materialCard(cards.get(payment.cardId),draft.paymentIndex===index,disabled,'payment',{index},'作为费用弃掉'):'').join('')}</div></div>`;
   }
   const contextual=pending.choice.kind==='tool-search-payment'?(pending.pool??[]).map(card=>`<article class="hy-material-card" data-material-card="${esc(cardKey(card))}">${renderCard(card,{interactive:false})}<span class="hy-material-caption">支付后取得</span></article>`).join(''):['borrow-tool','borrowed-target'].includes(pending.choice.kind)&&pending.target?.definitionId?`<article class="hy-material-card">${renderCard(pending.target,{interactive:false})}<span class="hy-material-caption">刚拆除 · ${pending.choice.kind==='borrowed-target'?'本次借用':'可借用一次'}</span></article>`:'';
   // Preserve the order of the actual cards on the table and in a private peek.
@@ -260,7 +317,7 @@ export function renderNativeWork({pending,game,selfId,draft,step=0,short=false,n
     body=`<div class="hy-auction-context"><p class="hy-work-effect">${esc(effect)}</p><p class="hy-work-preview">${auctionSummary}</p><p class="hy-work-cost">你有${actor?.silver??0}两；报价不扣款，成交付最终报价。</p></div>${bid?`<div class="hy-native-bid">${action('native-bid-adjust','−',{delta:-1},!canChoose||amount<=bid.minimum)}<label><input id="hy-native-bid-amount" aria-label="本次报价" type="number" inputmode="numeric" min="${bid.minimum}" max="${bid.maximum}" step="1" value="${amount}" ${!canChoose?'disabled':''}>两</label>${action('native-bid-adjust','＋',{delta:1},!canChoose||amount>=bid.maximum)}<small>${bid.minimum}～${bid.maximum}两</small></div>`:''}`;
     actions=(bid?action('native-bid','确认报价',{},!canChoose,'hy-primary-action'):'')+action('pass-bid','放弃本次竞价',{},!canChoose);
   }else{
-    actions=action('native-confirm','确认选择',{},!canChoose||!ready,'hy-primary-action')+action('native-reset','重新选择',{},!canChoose);
+    actions=action('native-confirm',pending.code==='C06'?'确认换货':'确认选择',{},!canChoose||!ready,'hy-primary-action')+action('native-reset','重新选择',{},!canChoose);
   }
   const borrowedLabel=pending.choice?.kind==='borrowed-target'&&pending.target?.definitionId?` · 借${getCard(pending.target.definitionId).name}`:'';
   const visual = face ? `<button type="button" class="hy-source-reader" data-detail-id="${esc(face.id)}" aria-label="阅读${esc(face.name)}完整牌文">${sourceArt}</button>` : sourceArt;

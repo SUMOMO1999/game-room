@@ -1,3 +1,8 @@
+import { bestPointsVersion } from './handcraft.mjs';
+import {expandedItems, expandedPointsVersion, usesExpandedPool} from './expanded-pool.mjs';
+import { buildItems, longStreet } from './build-items.mjs';
+import { routeItems, routePoolVersion, inRoutePool } from './route-items.mjs';
+
 export const suits = ['s', 'h', 'c', 'd'];
 export const suitMark = { s: '♠', h: '♥', c: '♣', d: '♦' };
 export const rankMark = (n) => ({ 11: 'J', 12: 'Q', 13: 'K', 14: 'A' })[n] ?? String(n);
@@ -16,8 +21,23 @@ export const handTypes = [
   '五条',
 ];
 export const damageByHand = [1, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5];
+export const legacySurvivalScoringVersion = 2;
+export const weightedScoringVersion = 3;
+export const previousPointsVersion = 4;
+export const previousSurvivalVersion = 5;
+export const routePointsVersion = 6;
+export const survivalScoringVersion = 7;
+export const doubleCoinPointsVersion = 8;
+export const longStreetPointsVersion = 9;
+export const longStreetSurvivalVersion = 10;
+export const scoringVersion = bestPointsVersion;
+export const usesLongStreetTiers = version => version === longStreetPointsVersion || version === longStreetSurvivalVersion || usesExpandedPool(version);
+export const usesRouteRules = version => [routePointsVersion, survivalScoringVersion, doubleCoinPointsVersion].includes(version) || usesLongStreetTiers(version);
+export const requiresScoringAcknowledgement = version => version === doubleCoinPointsVersion || usesLongStreetTiers(version);
+export const usesBuildRules = version => version === previousPointsVersion || version === previousSurvivalVersion || usesRouteRules(version);
+export const hasWeightedRanks = version => [weightedScoringVersion, previousPointsVersion, routePointsVersion, doubleCoinPointsVersion, longStreetPointsVersion, expandedPointsVersion, bestPointsVersion].includes(version);
+export const rankPointWeight = 1.25;
 // Rows of the in-game score card, in the same order as handTypes.
-export const scoringVersion = 2;
 export const handScores = [
   [10, 2],
   [18, 3],
@@ -31,6 +51,9 @@ export const handScores = [
   [100, 50],
   [150, 50],
 ];
+export const handScoreRow = (type, version) => version < 2 ? [(type + 1) * 100, 1] :
+  type === 10 && usesBuildRules(version) ? [120, 45] : handScores[type];
+export const handDamage = (type, version) => type === 10 && usesBuildRules(version) ? 4 : damageByHand[type];
 export const damagePenalty = (version) => (version >= 2 ? 200 : 100);
 
 export const arenas = [
@@ -111,10 +134,10 @@ const entries = [
   ['pick', '顺手取筹', 1, 'relic', 'combat', '◈', '打中后取走最多 3 银，击倒时最多 5 银。'],
   ['ace', '王牌加分', 2, 'relic', 'score', 'A', '参与计分的 A 点数按六倍算。'],
   ['darkFusion', '黑色融合', 2, 'relic', 'score', '♠', '黑桃与梅花可以共同组成同花。'],
-  ['even', '偶数图腾', 2, 'relic', 'score', 'Ⅱ', '参与计分的偶数牌点数按四倍算。'],
+  ['even', '偶数图腾', 2, 'relic', 'score', 'Ⅱ', '参与计分的 2、4、6、8、10 点数按四倍算。'],
   ['morph', '易容', 2, 'relic', 'face', '♛', '每战一次，把一张 J、Q 或 K 换成另一种人头。'],
   ['odd', '奇数图腾', 2, 'relic', 'score', 'Ⅲ', '参与计分的 3、5、7、9 点数按五倍算。'],
-  ['prism', '四色棱镜', 2, 'relic', 'score', '◇', '主手的计分牌集齐四种真实花色，总分翻倍。'],
+  ['prism', '四色棱镜', 2, 'relic', 'score', '◇', '计分牌集齐四种花色，牌型分翻倍。计分桶和构筑加分在翻倍后另算。'],
   ['recycle2', '换牌Ⅱ', 2, 'relic', 'one', '↻', '每战最多弃一摸一三次。'],
   ['redFusion', '红色融合', 2, 'relic', 'score', '♥', '红桃与方块可以共同组成同花。'],
   ['royal', '宫廷徽记', 2, 'relic', 'score', '♔', '参与计分的 J、Q、K 点数按四倍算。'],
@@ -257,11 +280,11 @@ const battleTricks = [
   ['bucket', '满桶', '亮牌得分加 500。'],
   ['fist', '拳套', '攻击多造成 1 伤。'],
   ['glass', '碎晶', '攻击多造成 2 伤，自己受击也多受 1 伤。'],
-  ['prism', '折光片', '计分牌集齐四种花色，整手分数翻倍。'],
+  ['prism', '折光片', '计分牌集齐四种花色，牌型分翻倍。计分桶和构筑加分在翻倍后另算。'],
   ['ace', '狙击镜', '计分的 A 点数按六倍算。'],
   ['royal', '王室印', '计分的人头牌点数按四倍算。'],
   ['odd', '单数符', '计分的 3、5、7、9 点数按五倍算。'],
-  ['even', '双数符', '计分的偶数牌点数按四倍算。'],
+  ['even', '双数符', '参与计分的 2、4、6、8、10 点数按四倍算。'],
   ['underdog', '小牌令', '主手都在 10 以下（含 10）时，牌点按三倍算。'],
   ['pick', '妙手', '攻击命中取走最多 3 银，击倒取最多 5 银。'],
   ['life', '续命符', '第一次受到致命伤时回满生命。'],
@@ -322,7 +345,7 @@ items['once-scoreBoost'] = {
   aim: 'self',
   icon: 'scoreBoost',
   glyph: '×',
-  desc: '这次亮牌的总分乘 1.5，牌型伤害照常结算。',
+  desc: '本战牌分含计分桶在内乘 1.5，再加构筑分。伤害按原牌型算。',
   extra: false,
   pool: 3,
 };
@@ -379,14 +402,29 @@ items.goldenCoin = {
   extra: false,
   pool: 3,
 };
+Object.assign(items, buildItems, routeItems, expandedItems);
+export const battleToolFor = id => items[id]?.build || items[id]?.key ? items[id] : items['once-' + id];
 export const stockFor = (item) => item.pool || (item.duration ? 2 : 1);
+export const inItemPool = (item, pool) => stockFor(item) <= pool && (pool < routePoolVersion || inRoutePool(item));
 const survivalEffects = new Set(['glass','fist','life','charm','pick','heal','guardPin','echo','lastStand','adrenaline','barrier']);
-export const worksInPointsMatch = (item) => !survivalEffects.has(item.effect || item.id);
+export const worksInMode = (item, scoreOnly) => scoreOnly ? worksInPointsMatch(item) : !item.scoreOnly;
+export const worksInPointsMatch = (item) => !item.survival && !item.build?.survival && !survivalEffects.has(item.effect || item.id);
+export function longStreetFor(id, version = scoringVersion) {
+  return id === longStreet.id && usesLongStreetTiers(version) ? longStreet : null;
+}
 export function itemDescription(id, version = scoringVersion, scoreOnly = false) {
+  const street = longStreetFor(id, version);
+  if (street) return street.desc;
+  if (id==='ledger') return '用 1 银独自拍下明牌，记一笔。选奖励时点「翻账本」，多一个选项。';
+  if (id==='mirror' && !scoreOnly) return '两对用同花的分数算法，打出的伤害按两对算。';
+  if (id==='peek') return '竞拍时点道具，再点「抽牌」。花 2 银看两张，选一张拿走。';
+  if (id==='reserve') return '选一张明牌后点「跳过」。没人拍走它，你优先拿到。';
+  if (id==='guardPin') return '组牌时点技能，再选一张 8 或更大的手牌当备牌。受击时多挡 1 伤。';
+  if (hasWeightedRanks(version) && id === 'ace') return '计分的 A 点数乘 6。A 作顺子里的 1 时，从 1 点算起。';
   if (scoreOnly) {
     if (id === 'mirror') return '两对按同花档计分。';
     if (id === 'straightBoost') return '顺子按同花顺档计分。';
-    if (id === 'once-scoreBoost') return '本战主手得分乘 1.5。';
+    if (id === 'once-scoreBoost') return '本战牌分含计分桶在内乘 1.5，再加构筑分。';
   }
   if (version < 2) {
     if (id === 'heal') return '组牌时使用，回复 2 点生命，最多回复到上限。';

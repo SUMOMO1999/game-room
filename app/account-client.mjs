@@ -1,8 +1,9 @@
 import { entryBase, gamePath, entryStorageKey } from './entry-path.mjs';
 import { normalizeRecentRoom } from './lobby-model.mjs';
+import { isTemporaryGatewayFailure } from './platform/gateway-failure.mjs';
 
 const EMPTY = { lastHandEnabled:false, nonameEnabled:false, voiceEnabled:false, voiceKind:null, mode: 'legacy', loginReady: false, drawingEnabled: false, poker414Enabled: false, hyakkiEnabled: false, parksEnabled: false, authenticated: false, userKey: null,
-  csrf: null, profile: null, recentRooms: [], failureStatus: null, reauthReady: false, reauthHref: null };
+  csrf: null, profile: null, recentRooms: [], failureStatus: null, networkInterrupted: false, reauthReady: false, reauthHref: null };
 export const ACCOUNT_CHECK_INTERVAL_MS = 15000;
 export const ACCOUNT_CHECK_TIMEOUT_MS = 10000;
 let state = { ...EMPTY };
@@ -61,9 +62,9 @@ function update(next, force = false, { preserveDraft = false } = {}) {
   for (const listener of [...listeners]) { try { listener(accountState()); } catch { /* Isolate page subscribers. */ } }
   return accountState();
 }
-function cleared(status = null, mode = state.mode) {
+function cleared(status = null, mode = state.mode, networkInterrupted = false) {
   return { ...EMPTY, mode, loginReady: state.loginReady, reauthReady: state.reauthReady,
-    reauthHref: state.reauthHref, failureStatus: status };
+    reauthHref: state.reauthHref, failureStatus: status, networkInterrupted };
 }
 function normalize(value) {
   if (!value || !['legacy', 'disabled', 'mock', 'cognito'].includes(value.mode)
@@ -83,7 +84,7 @@ function normalize(value) {
     lastHandEnabled: value.lastHandEnabled === true, poker414Enabled: value.poker414Enabled === true, hyakkiEnabled: value.hyakkiEnabled === true, parksEnabled: value.parksEnabled === true, authenticated,
     userKey: authenticated ? value.userKey : null, csrf: authenticated ? value.csrf : null,
     profile, recentRooms, expiresAt: authenticated ? value.expiresAt : null,
-    idleUntil: authenticated ? value.idleUntil : null, failureStatus: null,
+    idleUntil: authenticated ? value.idleUntil : null, failureStatus: null, networkInterrupted: false,
     reauthReady: value.reauthReady === true, reauthHref: normalizeReauthHref(value.reauthHref) };
 }
 function normalizeReauthHref(value) {
@@ -102,7 +103,8 @@ export function reauthenticationHref() {
 export function reportAuthFailure(error) {
   if (![401, 503].includes(error?.status)) return;
   verification=error.status===503?'unavailable':'anonymous';
-  update(cleared(error.status, state.mode === 'legacy' ? 'disabled' : state.mode), true, { preserveDraft: error.status === 503 });
+  update(cleared(error.status, state.mode === 'legacy' ? 'disabled' : state.mode,
+    error.status === 503 && error.code === 'ACCOUNT_NETWORK_INTERRUPTED'), true, { preserveDraft: error.status === 503 });
 }
 export async function loadAccount() {
   // The cookie can remain valid until the logout response arrives. A visibility refresh must not undo the local fence.
@@ -111,10 +113,22 @@ export async function loadAccount() {
   const sequence = ++loadSequence;
   const controller=new AbortController();let timer;
   try {
-    const request=(async()=>{
-      const response=await fetch(gamePath('/api/state'),{method:'GET',credentials:'same-origin',cache:'no-store',signal:controller.signal});
+    const read=async()=>{
+      let response;
+      try {
+        response=await fetch(gamePath('/api/state'),{method:'GET',credentials:'same-origin',cache:'no-store',signal:controller.signal});
+      } catch (error) {
+        if (!controller.signal.aborted && error instanceof TypeError) {
+          throw Object.assign(new Error('网络暂时断开，联网后会自动重新连接。'), { code: 'ACCOUNT_NETWORK_INTERRUPTED' });
+        }
+        throw error;
+      }
       const data=response.status===404 && loopback()?null:await response.json();
       return {response,data};
+    };
+    const request=(async()=>{
+      const first=await read();
+      return isTemporaryGatewayFailure(first.response,first.data)?read():first;
     })();
     const timeout=new Promise((_,reject)=>{
       timer=setTimeout(()=>{controller.abort();reject(Object.assign(new Error('登录核验暂时未完成，请稍后重试。'),{status:503}));},ACCOUNT_CHECK_TIMEOUT_MS);
@@ -127,7 +141,9 @@ export async function loadAccount() {
     const next=normalize(data);verification='verified';return update(next);
   } catch (failure) {
     if (epoch !== generation || sequence !== loadSequence) return accountState();
-    const error = Object.assign(new Error(failure.message || '登录状态暂时无法确认。'), { status: failure.status === 401 ? 401 : 503 });
+    const error = Object.assign(new Error(failure.message || '登录状态暂时无法确认。'), {
+      status: failure.status === 401 ? 401 : 503, code: failure.code,
+    });
     reportAuthFailure(error);
     throw error;
   } finally {clearTimeout(timer);}
@@ -180,18 +196,27 @@ export function watchAccountLifecycle({ windowRef = globalThis.window, documentR
   // but keep a still-verified visible table until the response proves a failure.
   const focus = () => { pageSuspended=false;refresh({conceal:verification!=='verified',reason:'focus'}); };
   const visibility = () => {if(!documentRef?.hidden) revalidate();};
+  const online = () => {
+    if (pageSuspended || documentRef?.hidden) return;
+    void refresh({ conceal: verification !== 'verified', reason: 'network' });
+  };
+  const resumed = () => { if (!pageSuspended) visibility(); };
   const pagehide = () => {pageSuspended=true;requested=false;suspend('hidden');};
   windowRef?.addEventListener?.('pageshow', revalidate);
   windowRef?.addEventListener?.('focus', focus);
   windowRef?.addEventListener?.('pagehide', pagehide);
+  windowRef?.addEventListener?.('online', online);
   documentRef?.addEventListener?.('visibilitychange', visibility);
+  documentRef?.addEventListener?.('resume', resumed);
   return { refresh, stop() {
     stopped = true; pageSuspended=true; requested = false;
     suspend('hidden');
     windowRef?.removeEventListener?.('pageshow', revalidate);
     windowRef?.removeEventListener?.('focus', focus);
     windowRef?.removeEventListener?.('pagehide', pagehide);
+    windowRef?.removeEventListener?.('online', online);
     documentRef?.removeEventListener?.('visibilitychange', visibility);
+    documentRef?.removeEventListener?.('resume', resumed);
   } };
 }
 let channel = null;

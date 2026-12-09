@@ -18,16 +18,16 @@ export function mountRoomVoiceControls({root,transport,document:doc=globalThis.d
   const bind=(target,type,fn,opts)=>{target.addEventListener(type,fn,opts);listeners.push(()=>target.removeEventListener(type,fn,opts));};
   function render(s){
     if(destroyed)return;
-    panel.classList.toggle('speaking',s.speaking);panel.classList.toggle('joined',s.joined);panel.classList.toggle('mode-open',s.mode==='open');panel.classList.toggle('mode-hold',s.mode==='hold');panel.classList.toggle('unavailable',!available);panel.setAttribute('aria-disabled',String(!available));
-    const recovering=s.audioRecovering===true||s.playbackRecovering===true,interrupted=s.playbackBlocked||s.captureInterrupted||s.systemInterrupted;
-    join.textContent=compact?(s.joined?(recovering?'恢复中':interrupted?'恢复语音':'收听中'):'加入语音'):(s.joined?'恢复语音':'加入语音');join.setAttribute('aria-label',s.joined?'恢复房间语音':'加入房间语音');join.title=s.joined?'已加入，点按可恢复收听与麦克风':'加入房间语音，只收听';
-    join.disabled=!available||!s.supported||s.joining||(s.joined&&(recovering||s.mic==='requesting'));join.setAttribute('aria-busy',String(s.joining||recovering));
+    panel.classList.toggle('speaking',s.speaking);panel.classList.toggle('joined',s.joined);panel.classList.toggle('mode-open',s.mode==='open');panel.classList.toggle('mode-hold',s.mode==='hold');panel.classList.toggle('unavailable',!available);panel.setAttribute('aria-disabled',String(!available&&!s.joined&&!s.joining));
+    const recovering=s.audioRecovering===true||s.playbackRecovering===true||s.mediaRecovering===true,interrupted=s.playbackBlocked||s.captureInterrupted||s.systemInterrupted;
+    join.textContent=s.mediaRecovering?'恢复中':compact?(s.joined?(recovering?'恢复中':interrupted?'恢复语音':'收听中'):'加入语音'):(s.joined?'恢复语音':'加入语音');join.setAttribute('aria-label',s.joined?'恢复房间语音':'加入房间语音');join.title=s.joined?'已加入，点按可恢复收听与麦克风':'加入房间语音，只收听';
+    join.disabled=!available||!s.supported||s.joining||s.mediaRecovering||(s.joined&&(recovering||s.mic==='requesting'));join.setAttribute('aria-busy',String(s.joining||recovering));
     button.disabled=!available||!s.supported||!s.joined||s.joining||s.mode==='open';button.setAttribute('aria-pressed',String(s.mode==='hold'));
-    open.disabled=!available||!s.supported||!s.joined||s.joining;open.setAttribute('aria-pressed',String(s.mode==='open'));open.setAttribute('aria-label',s.mode==='open'?'停止一直说':'开启一直说，再点停止');
+    open.disabled=(!available&&s.mode!=='open')||!s.supported||!s.joined||s.joining;open.setAttribute('aria-pressed',String(s.mode==='open'));open.setAttribute('aria-label',s.mode==='open'?'停止一直说':'开启一直说，再点停止');
     if(compact){open.setAttribute('aria-label',s.mode==='open'?'关闭麦克风，停止发言':'开启麦克风，持续发言');open.title=s.mode==='open'?'关闭麦克风':'开启麦克风';open.classList.toggle('speaking',s.speaking);}
-    leave.disabled=!s.joined&&!s.joining;listen.hidden=!(s.playbackBlocked||s.captureInterrupted||s.systemInterrupted||s.audioRecovering);listen.disabled=!available||s.playbackRecovering===true||s.audioRecovering===true;listen.setAttribute('aria-busy',String(s.playbackRecovering===true||s.audioRecovering===true));
+    leave.disabled=!s.joined&&!s.joining&&!s.mediaRecovering;listen.hidden=!(s.playbackBlocked||s.captureInterrupted||s.systemInterrupted||s.audioRecovering);listen.disabled=!available||s.playbackRecovering===true||s.audioRecovering===true;listen.setAttribute('aria-busy',String(s.playbackRecovering===true||s.audioRecovering===true));
     const speaking=s.peers.filter(p=>p.speaking&&!p.muted),people=speaking.slice(0,2).map(p=>names.get(p.playerId)??'朋友').join('、');
-    const text=!available?'语音已断开，恢复房间后可重新加入。':!s.supported?'此浏览器暂不支持语音。':s.joining?'正在加入语音…':s.audioRecovering?'正在恢复语音…':s.systemInterrupted?'系统正在占用音频，请先结束听写。':s.captureInterrupted?'麦克风已中断，结束听写后点恢复语音。':s.mode!=='off'&&s.mic==='requesting'?'请允许麦克风，可随时停止。':s.mode==='open'?'麦克风已开启，再点“一直说”停止。':s.speaking?'正在发言，松开停止。':speaking.length?`${people}${speaking.length>2?'等'+speaking.length+'人':''}正在说话`:s.message||(s.joined?'按住发言，或点一直说。':'纯语音聊天，不录音。');
+    const text=!available?'牌桌正在重新连接。':!s.supported?'此浏览器暂不支持语音。':s.joining?'正在加入语音…':s.audioRecovering?'正在恢复语音…':s.systemInterrupted?'系统正在占用音频，请先结束听写。':s.captureInterrupted?'麦克风已中断，结束听写后点恢复语音。':s.mode!=='off'&&s.mic==='requesting'?'请允许麦克风，可随时停止。':s.mode==='open'?'麦克风已开启，再点“一直说”停止。':s.speaking?'正在发言，松开停止。':speaking.length?`${people}${speaking.length>2?'等'+speaking.length+'人':''}正在说话`:s.message||(s.joined?'按住发言，或点一直说。':'纯语音聊天，不录音。');
     const message=compact?text.replace('再点“一直说”停止','再点麦克风停止').replace('按住发言，或点一直说','点底部麦克风发言'):text;
     const generalListeningText = text === '已加入，可按住发言或开启一直说。' || text === '按住发言，或点一直说。';
     const visibleMessage = compact && listeningHint && generalListeningText ? listeningHint : message;
@@ -55,11 +55,11 @@ export function mountRoomVoiceControls({root,transport,document:doc=globalThis.d
   bind(win,'blur',()=>{pressedPointer=null;pressedKey=null;});
   bind(doc,'visibilitychange',()=>{if(doc.hidden){pressedPointer=null;pressedKey=null;}});
   }
-  bind(open,'click',()=>{if(open.disabled||!available)return;pressedPointer=null;pressedKey=null;voice.setOpen(voice.state().mode!=='open');});
+  bind(open,'click',()=>{if(open.disabled)return;pressedPointer=null;pressedKey=null;voice.setOpen(voice.state().mode!=='open');});
   bind(leave,'click',()=>{release();voice.leave();});bind(listen,'click',()=>voice.resumeAudio());render(voice.state());
   return {voice,element:panel,
     setMembers(members){names.clear();for(const p of members??[])names.set(p.id,p.name);render(voice.state());},
-    setAvailable(value){const next=Boolean(value),previous=available;available=next;if(previous&&!next){pressedPointer=null;pressedKey=null;voice.leave('语音已断开，恢复房间后可重新加入。');}render(voice.state());},
+    setAvailable(value){const previous=available;available=Boolean(value);if(previous&&!available)release();if(!previous&&available)voice.resumeMedia?.();render(voice.state());},
     destroy(){if(destroyed)return;destroyed=true;voice.destroy();listeners.forEach(remove=>remove());panel.remove();if(compact)for(const node of [join,open,status])node.remove();},
   };
 }

@@ -88,7 +88,7 @@ export function setup(cfg, nick, online) {
     cfg.chips +
     '"></label><label class="check"><input type="checkbox" name="expansion" ' +
     (cfg.expansion ? 'checked' : '') +
-    '> 加入原创 12 件</label>' +
+    '> 桌边花招（扩展）</label>' +
     (online
       ? '<label class="check"><input type="checkbox" name="public" ' +
         (cfg.public ? 'checked' : '') +

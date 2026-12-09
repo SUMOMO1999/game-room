@@ -1,4 +1,8 @@
-import { items, arenas, cast, scoringVersion, stockFor, worksInPointsMatch } from './catalog.mjs';
+import { handcraftPoolVersion, handcraftSurvivalVersion } from './handcraft.mjs';
+import { routeOffers, routePoolVersion } from './route-items.mjs';
+import { buildPoolVersion } from './build-items.mjs';
+import { startBuildBattle } from './build-rewards.mjs';
+import { items, arenas, cast, scoringVersion, inItemPool, worksInMode, usesBuildRules, usesLongStreetTiers } from './catalog.mjs';
 import {
   version,
   shuffle,
@@ -19,7 +23,7 @@ import {
 } from './table.mjs';
 import { openAuction, seal, resolveAuction, pickPeek } from './auction.mjs';
 import { submit, reveal, attack, attrition, finish, targets } from './combat.mjs';
-import { useEffect } from './effects.mjs';
+import { useEffect, carryAvailable } from './effects.mjs';
 import { bestSelection } from './poker.mjs';
 
 import {startInteractions, eventActors, moveEvent, advanceEvent, eventView} from './interactions.mjs';
@@ -76,11 +80,11 @@ export function newMatch(members, options) {
   const cfg = settings(options.settings, options.previousHealth),
     g = {
       ruleVersion: version,
-      itemPoolVersion: 3,
-      scoringVersion,
+      itemPoolVersion: handcraftPoolVersion,
+      scoringVersion: cfg.mode === 'score' ? scoringVersion : handcraftSurvivalVersion,
       interactionVersion: 1,
       chapterVersion: 2,
-      ...(cfg.mode === 'score' ? { scoreOnly: true } : {}),
+      ...(cfg.mode === 'score' ? { scoreOnly: true, interactionPointsVersion: 2, handPointsTotal: 0 } : {}),
       matchId: options.matchId,
       settings: cfg,
       matchDeadline: cfg.matchMinutes ? options.now + cfg.matchMinutes * 60000 : null,
@@ -151,16 +155,27 @@ function availableItems(g, kind) {
   return Object.values(items).filter(
     (item) =>
       (g.settings.expansion || !item.extra) &&
-      (!g.scoreOnly || worksInPointsMatch(item)) &&
+      worksInMode(item,g.scoreOnly) &&
       (kind === 'private' || item.kind === kind) &&
-      stockFor(item) <= (g.itemPoolVersion || 1),
+      inItemPool(item, g.itemPoolVersion || 1),
   );
+}
+function canReceiveItem(g, seat, item) {
+  if (item.kind === 'tool') return true;
+  if (has(seat, item.id)) return false;
+  // Every short street already qualifies for a permanent four-card bridge.
+  return !(usesLongStreetTiers(g.scoringVersion) && item.id === 'build-run-r11' && has(seat, 'route-run-window'));
 }
 function growthPool(g, kind, order) {
   const candidates = availableItems(g, kind).filter(
-    (x) => x.kind === 'tool' || order.some((id) => !has(person(g, id), x.id)),
+    (item) => order.some(id => canReceiveItem(g, person(g, id), item)),
   );
-  const mix = shuffle(g, candidates);
+  // A battle-duration tool is permanently unusable for a seat that already owns
+  // its lasting effect. Shared offers must be playable by every remaining seat.
+  const useful = g.itemPoolVersion >= routePoolVersion && kind !== 'relic'
+    ? candidates.filter(item => item.duration !== 'battle' || order.every(id => !has(person(g, id), item.effect || item.id)))
+    : candidates;
+  const mix = shuffle(g, useful);
   if (kind === 'relic' && g.settings.tiers !== 'mixed') {
     const stage = Math.min(3, 1 + chapterIndex(g)),
       tier = g.settings.tiers === 'rising' ? stage : 4 - stage;
@@ -172,6 +187,18 @@ function growthPool(g, kind, order) {
       : kind === 'tool' && g.itemPoolVersion >= 3
         ? order.length + Number(g.chapterVersion >= 2)
         : order.length + 2;
+  if (g.itemPoolVersion >= routePoolVersion && kind === 'relic' && order.length === 1) {
+    return routeOffers(mix, person(g, order[0]).relics.map(id => items[id]));
+  }
+  if (g.itemPoolVersion>=buildPoolVersion && kind==='relic' && order.length===1) {
+    const held = person(g,order[0]).relics.map(id=>items[id]?.build?.family);
+    const route = mix.find(item=>item.build?.family && held.includes(item.build.family));
+    if (route) {
+      const alternate = mix.find(item=>item.build?.family!==route.build.family);
+      return [route,alternate,...mix.filter(item=>item!==route && item!==alternate)]
+        .filter(Boolean).slice(0,count).map(item=>item.id);
+    }
+  }
   return mix.slice(0, count).map((x) => x.id);
 }
 function offersFor(x, id) {
@@ -187,7 +214,8 @@ function personalPool(g, p) {
         tiers.has(o.tier) &&
         !offers.includes(o.id) &&
         (x.seatOffers || !x.picked.some((k) => k.item === o.id)) &&
-        (o.kind === 'tool' || !has(p, o.id)),
+        canReceiveItem(g, p, o) &&
+        (g.itemPoolVersion < routePoolVersion || o.duration !== 'battle' || !has(p, o.effect || o.id)),
     )
     .map((o) => o.id);
 }
@@ -264,7 +292,7 @@ function grow(g, p, m, now) {
     [x.order[0], x.order[1]] = [x.order[1], p.id];
     note(g, p.name + ' 传灯，获得 3 银');
   } else {
-    const eligible = offers.filter((id) => items[id].kind === 'tool' || !has(p, id));
+    const eligible = offers.filter(id => canReceiveItem(g, p, items[id]));
     if (personal) eligible.push(personal);
     demand(
       eligible.includes(m.item) || (m.item === null && !eligible.length),
@@ -307,6 +335,15 @@ function beginBattle(g, now) {
   delete g.battleEndHp;
   g.batch = 0;
   g.deck = deck(g);
+  const kept=new Map();
+  for (const p of g.players) {
+    if (p.carryNext && !p.out && p.sit!==g.battle) {
+      const index=g.deck.findIndex(c=>c.id===p.carryNext);
+      if (index>=0) kept.set(p.id,g.deck.splice(index,1)[0]);
+    }
+    delete p.carryMark;
+    delete p.carryNext;
+  }
   g.discard = [];
   g.recycled = [];
   g.showdown = [];
@@ -314,6 +351,7 @@ function beginBattle(g, now) {
   g.attacker = g.protected = null;
   for (const p of g.players) {
     clearBattle(p);
+    if (usesBuildRules(g.scoringVersion)) startBuildBattle(g,p);
     if (p.out) continue;
     if (p.sit > 0 && p.sit < g.battle) {
       p.hp = p.maxHp;
@@ -321,7 +359,13 @@ function beginBattle(g, now) {
     } else if (p.hp === 0 && p.sit !== g.battle) p.hp = p.maxHp;
     if (p.sit === g.battle) continue;
     p.silver += g.settings.chips + (has(p, 'dealer') ? 3 : 0);
-    p.hand = [draw(g), draw(g)];
+    if (g.itemPoolVersion >= routePoolVersion) {
+      for (const id of p.relics) {
+        const tool = items[id].supplies;
+        if (tool && !p.tools.includes(tool)) give(p, tool);
+      }
+    }
+    p.hand = [kept.get(p.id) || draw(g), draw(g)];
   }
   openAuction(g, now);
 }
@@ -380,11 +424,13 @@ function transition(g, now) {
       for (const p of active(g))
         p.beforeBuild = {
           hp: p.hp,
+          ...(g.itemPoolVersion>=6 ? {silver:p.silver,eventAttack:p.eventAttack||0,eventShield:p.eventShield||0} : {}),
           tools: [...p.tools],
           relics: [...p.relics],
           handCount: p.hand.length,
         };
       g.market = [];
+      delete g.pressure;
       phase(g, 'build', now);
     }
   } else if (g.phase === 'reveal') {
@@ -435,6 +481,7 @@ export function viewFor(g, id) {
     itemPoolVersion: stock,
     chapterVersion: g.chapterVersion || 1,
     scoreOnly: g.scoreOnly === true,
+    interactionPointsVersion: g.interactionPointsVersion ?? 0,
     interactionVersion: g.interactionVersion || 0,
     interaction: eventView(g, id),
     settledEvents: g.lastInteraction?.battle === g.battle ? g.lastInteraction.results : [],
@@ -452,6 +499,7 @@ export function viewFor(g, id) {
     actors: currentActors(g),
     ready: [...g.ready],
     market: g.market,
+    ...(g.pressure ? {pressure:g.pressure} : {}),
     award: g.phase === 'award' || g.phase === 'peek' ? g.award : null,
     showdown: ['reveal', 'interact', 'attack', 'hit', 'finish'].includes(g.phase)
       ? visibleShowdown(g.showdown, id, g.hit)
@@ -493,14 +541,16 @@ export function viewFor(g, id) {
         bot: p.bot,
         hp: snap?.hp ?? p.hp,
         maxHp: p.maxHp,
-        eventAttack: p.eventAttack || 0,
-        eventShield: p.eventShield || 0,
-        silver: p.silver,
+        eventAttack: snap?.eventAttack ?? (p.eventAttack || 0),
+        eventShield: snap?.eventShield ?? (p.eventShield || 0),
+        silver: snap?.silver ?? p.silver,
         gold: p.gold,
         score: p.score,
         out: p.out,
         sitting: p.sit === g.battle,
         handCount: snap?.handCount ?? p.hand.length,
+        ...(p.swapped ? {swapped:true} : {}),
+        ...(p.scoreLien ? {scoreLien:p.scoreLien} : {}),
         relics: snap?.relics ?? p.relics,
         tools: snap?.tools ?? p.tools,
         ready: g.ready.includes(p.id),
@@ -511,6 +561,9 @@ export function viewFor(g, id) {
           id: me.id,
           revision: me.revision,
           hand: me.hand,
+          ...(me.waxed ? {waxed:me.waxed} : {}),
+          ...(me.swapped ? {swapped:true,exchange:me.exchange} : {}),
+          ...(me.scoreLien ? {scoreLien:me.scoreLien} : {}),
           replacementsAvailable: g.deck.length + g.discard.filter((c) => !c.copy).length > 0,
           relics: me.relics,
           boosts: me.boosts || [],
@@ -519,12 +572,14 @@ export function viewFor(g, id) {
           tools: me.tools,
           used: me.used,
           guard: me.guard,
+          ...(g.itemPoolVersion>=6 ? {carryAllowed:carryAvailable(g,me),carryMark:me.carryMark||null} : {}),
           vow: me.vow,
           choice: me.choice,
           bank: me.bank,
           echo: me.echo,
           pending: me.pending,
           peek: me.two,
+          ...(usesBuildRules(g.scoringVersion) ? {draftTrace:me.draftTrace,draftPosition:me.draftPosition} : {}),
           hp: me.hp,
           maxHp: me.maxHp,
           eventAttack: me.eventAttack || 0,
@@ -628,7 +683,7 @@ export function step(g, now, policy) {
       else if (!p.bot && next.phase === 'build')
         m = {
           type: 'submit',
-          ids: bestSelection(p.hand, battleRelics(p), p.vow, p.guard, next.scoringVersion || 1, next.scoreOnly).ids,
+          ids: bestSelection(p.hand, battleRelics(p), p.vow, p.guard, next.scoringVersion || 1,next.scoreOnly,p).ids,
         };
       else m = policy(viewFor(next, id), { timeout, auto: true });
       doMove(next, p, m, now);

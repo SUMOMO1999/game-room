@@ -10,10 +10,22 @@ import {
   demand,
   note,
 } from './table.mjs';
-import { cardName } from './catalog.mjs';
+import { cardName, items } from './catalog.mjs';
+import { auctionToolAllowed, auctionToolPrize } from './build-items.mjs';
+import { marketAllowed,edgePriority,effectiveQuote,compareBids } from './market-skills.mjs';
+import { handcraftPoolVersion } from './handcraft.mjs';
+import { nextPressure, meetsToll, rivalMark, challenges } from './auction-pressure.mjs';
+import { remaining as usesLeft } from './effects.mjs';
+import { trickTarget, settleTricks } from './auction-tricks.mjs';
+const actionKey = p=>items[p.pending?.item]?.key;
 export function openAuction(g, now) {
   g.batch++;
   g.market = active(g).map(() => draw(g));
+  if (g.itemPoolVersion >= handcraftPoolVersion) {
+    const marks = nextPressure(g.market, g.batch > 1 ? g.award?.entries : null);
+    if (marks.length) g.pressure = marks;
+    else delete g.pressure;
+  }
   g.award = null;
   for (const p of active(g)) {
     p.pending = null;
@@ -39,23 +51,44 @@ export function seal(g, p, m) {
       '请选择一张明牌',
     );
     demand(
-      silver + gold > 0 && silver <= p.silver + p.bank && gold <= p.gold,
+      silver + gold > 0 && silver <= p.silver+p.bank && gold <= p.gold,
       '筹码不足或出价为零',
     );
+    demand(meetsToll(g.pressure,m.card,p.id,silver,gold), '这张明牌有门槛，至少出 3 银或 1 金');
   }
   if (kind === 'blind') demand(p.silver >= 2, '盲抽需要 2 银');
   if (m.item) {
-    demand(p.tools.includes(m.item), '没有这件道具');
+    demand(Object.hasOwn(items,m.item) && usesLeft(p,m.item)>0, '这项能力目前不可用');
+    const item=items[m.item];
+    if (item.trick) {
+      demand(g.itemPoolVersion >= handcraftPoolVersion && g.settings.expansion && kind === 'pass', '桌边花招未启用或阶段不符');
+      const target = active(g).find(seat => seat.id === m.target);
+      demand(trickTarget(item.key,p,target,!!g.scoreOnly,g.batch), '这位对手目前不能作为目标');
+      if (item.key === 'blindSwap') {
+        demand(p.hand.some(c=>c.id===m.offer), '请选择自己要换出的一张手牌');
+        demand(m.back == null || Number.isInteger(m.back) && m.back >= 0 && m.back < target.hand.length, '请选择对手的一张牌背');
+      }
+    }
+    if (item.pressure) demand(g.itemPoolVersion >= handcraftPoolVersion && g.settings.expansion && g.batch < 4, '干扰需要下一批明牌才能生效');
     const allowed =
+      (item.marketAction && g.itemPoolVersion>=6 && item.marketAction===kind &&
+        marketAllowed(item.key,kind,p,g.market,m)) ||
       (m.item === 'tail' && kind === 'bid' && gold === 0) ||
       (m.item === 'insure' && kind === 'bid' && gold > 0) ||
       (m.item === 'reserve' && kind === 'pass' && g.market.some((c) => c.id === m.card)) ||
-      (m.item === 'peek' && kind === 'blind');
+      (m.item === 'peek' && kind === 'blind') || auctionToolAllowed(items[m.item],kind,g.batch,silver,gold);
     demand(allowed, '道具与拿牌方式不符');
   }
+  if (m.fallback!=null) demand(m.item==='guild-backupBid' && m.fallback!==m.card &&
+    g.market.some(c=>c.id===m.fallback),'备选要选另一张明牌');
+  demand(m.target == null || items[m.item]?.trick, '当前行动不能指定对手');
+  demand((m.offer == null && m.back == null) || m.item === 'guild-blindSwap', '当前行动不能交换手牌');
   p.pending = {
+    ...(items[m.item]?.trick ? {target:m.target} : {}),
+    ...(m.item === 'guild-blindSwap' ? {offer:m.offer, back:m.back ?? 0} : {}),
+    ...(m.fallback ? {fallback:m.fallback}:{}),
     kind,
-    card: kind === 'bid' || m.item === 'reserve' ? m.card : null,
+    card: kind === 'bid' || ['reserve','guild-suitFan'].includes(m.item) ? m.card : null,
     silver,
     gold,
     item: m.item || null,
@@ -66,7 +99,13 @@ function highest(g, ranked, rolls) {
   let tied = ranked;
   const sides = g.scoringVersion >= 2 ? 20 : 6;
   while (tied.length > 1) {
-    const dice = tied.map((p) => ({ id: p.id, die: 1 + Math.floor(random(g) * sides) }));
+    const roll=()=>1+Math.floor(random(g)*sides);
+    const dice = tied.map(p=>{
+      const first=roll();
+      if (actionKey(p)!=='luckyDie') return {id:p.id,die:first};
+      const other=roll();
+      return {id:p.id,die:Math.max(first,other),dice:[first,other]};
+    });
     rolls.push(dice);
     const high = Math.max(...dice.map((d) => d.die));
     tied = tied.filter((p, i) => dice[i].die === high);
@@ -80,10 +119,18 @@ export function resolveAuction(g, now) {
     won = new Set(),
     lots = [],
     rewards = [];
-  const entries = ps.map((p) => ({ id: p.id, ...p.pending }));
+  const entries = ps.map(p => {
+    const {offer, back, ...publicOrder} = p.pending;
+    return {id:p.id,...publicOrder};
+  });
+  const spent = settleTricks(g,ps,shuffle,random,rewards);
   for (const p of ps) {
     const m = p.pending;
-    if (m.item) takeTool(p, m.item);
+    if (m.item) {
+      if (items[m.item].kind==='relic') p.used[m.item]=1;
+      else if (!items[m.item].trick || spent.has(p.id)) takeTool(p,m.item);
+      if (items[m.item].pressure) rewards.push({id:p.id,text:items[m.item].name+' · 下一批生效'});
+    }
     if (m.kind === 'bid') {
       p.gold -= m.gold;
       const bankSpent = Math.min(p.bank, m.silver);
@@ -97,12 +144,14 @@ export function resolveAuction(g, now) {
   for (const c of g.market) {
     const bids = ps
       .filter((p) => p.pending.kind === 'bid' && p.pending.card === c.id)
-      .sort((a, b) => b.pending.gold - a.pending.gold || b.pending.silver - a.pending.silver);
+      .sort((a, b) => compareBids(b.pending,a.pending));
     if (!bids.length) continue;
-    const first = bids[0].pending,
-      tied = bids.filter((p) => p.pending.gold === first.gold && p.pending.silver === first.silver),
+    const first = effectiveQuote(bids[0].pending),
+      leaders = bids.filter(p=>compareBids(p.pending,first)===0),
+      challengers = bids.filter(p=>challenges(g.pressure,c.id,p,first)),
+      tied = [...leaders, ...challengers],
       rolls = [];
-    const winner = highest(g, tied, rolls);
+    const winner=highest(g,tied,rolls);
     held.set(winner.id, c);
     won.add(winner.id);
     remaining.splice(remaining.indexOf(c), 1);
@@ -135,7 +184,7 @@ export function resolveAuction(g, now) {
         rewards.push({ id: p.id, text: '赌注保险 +3 银' });
       }
     }
-    lots.push({ card: c.id, winner: winner.id, rolls });
+    lots.push({ card: c.id, winner: winner.id, rolls, ...(challengers.length ? { challenge: challengers.map(p=>p.id) } : {}) });
   }
   // Resolve competing reservations without exposing any sealed intent before every seat has acted.
   for (const p of shuffle(
@@ -150,25 +199,49 @@ export function resolveAuction(g, now) {
       rewards.push({ id: p.id, text: '留座成功' });
     }
   }
+  for (const p of shuffle(g,ps.filter(p=>p.pending.fallback && !held.has(p.id)))) {
+    const i=remaining.findIndex(c=>c.id===p.pending.fallback);
+    if(i>=0) {held.set(p.id,remaining.splice(i,1)[0]);rewards.push({id:p.id,text:'备选标 · 得到备选牌'});}
+  }
+  for (const p of shuffle(g,ps.filter(p=>actionKey(p)==='edgePick'))) {
+    const priority=c=>edgePriority(c,p.hand);
+    const first=[...remaining].sort((a,b)=>priority(b)-priority(a))[0];
+    if (first && priority(first)>0) {
+      held.set(p.id,first);remaining.splice(remaining.indexOf(first),1);
+      rewards.push({id:p.id,text:items[p.pending.item].name+' · 优先取牌'});
+    }
+  }
+  const drawsPrivately=p=>p.pending.kind==='blind' || actionKey(p)==='tailDraw' && !won.has(p.id);
   const randomLeft = shuffle(g, remaining);
   for (const p of shuffle(
     g,
-    ps.filter((p) => p.pending.kind !== 'blind' && !held.has(p.id)),
+    ps.filter((p) => !drawsPrivately(p) && !held.has(p.id)),
   ))
     held.set(p.id, randomLeft.pop());
   g.discard.push(...randomLeft);
   for (const p of ps) {
     const m = p.pending;
-    if (m.kind === 'blind' && m.item === 'peek') {
-      const first = draw(g),
-        needed = ps.slice(ps.indexOf(p) + 1).filter((q) => q.pending.kind === 'blind').length;
-      if (g.deck.length + g.discard.filter((c) => !c.copy).length > needed)
-        p.two = [first, draw(g)];
-      else p.hand.push(first);
+    const key=actionKey(p);
+    if (drawsPrivately(p) && (m.item==='peek' || ['suitFan','tailDraw'].includes(key))) {
+      const options=[draw(g)];
+      const needed=ps.slice(ps.indexOf(p)+1).filter(drawsPrivately).length;
+      const limit=key==='suitFan'?3:2;
+      while (options.length<limit && g.deck.length+g.discard.filter(c=>!c.copy).length>needed) options.push(draw(g));
+      if ((m.item==='peek' || key==='tailDraw') && options.length>1) p.two=options;
+      else {
+        const sample=g.market.find(c=>c.id===m.card);
+        const chosen=options.find(card=>key==='suitFan' && card.suit===sample?.suit) || options[0];
+        p.hand.push(chosen);g.discard.push(...options.filter(c=>c!==chosen));
+      }
       continue;
     }
-    const c = held.get(p.id) || draw(g);
+    const publicCard = held.get(p.id);
+    const c = publicCard || draw(g);
     p.hand.push(c);
+    if (publicCard && rivalMark(g.pressure,'wax',c.id,p.id)) {
+      (p.waxed ??= []).push(c.id);
+      rewards.push({ id:p.id, text:cardName(c)+' 封蜡，本战组牌技能不能选它' });
+    }
     if (
       m.kind === 'pass' &&
       !p.autoPass &&
@@ -183,12 +256,33 @@ export function resolveAuction(g, now) {
       rewards.push({ id: p.id, text: '压住 2 银供下批使用' });
     }
   }
+  const hidden=new Set(ps.filter(drawsPrivately).map(p=>p.id));
   const received = ps.map((p) => ({
     id: p.id,
-    card: p.pending.kind === 'blind' ? null : held.get(p.id)?.id,
-    blind: p.pending.kind === 'blind',
+    card: hidden.has(p.id) ? null : held.get(p.id)?.id,
+    blind: hidden.has(p.id),
   }));
-  g.award = { batch: g.batch, entries, lots, rewards, received, market: [...g.market] };
+  for (const p of ps) {
+    if (!p.draftTrace) continue;
+    const m=p.pending, lot=lots.find(row=>row.winner===p.id);
+    const won=m.kind==='bid' && Boolean(lot);
+    const card=won ? g.market.find(c=>c.id===lot.card) : null;
+    const contenders=m.kind==='bid' ? entries.filter(entry=>entry.kind==='bid'&&entry.card===m.card).length : 0;
+    const item=items[m.item];
+    if (item?.auction) {
+      const prize=auctionToolPrize(item.auction,won,contenders,m.kind==='bid' ? card : p.hand.at(-1));
+      if (prize) {
+        p.silver += prize;
+        rewards.push({id:p.id,text:item.name+' +'+prize+' 银'});
+      }
+    }
+    p.draftTrace.push({kind:m.kind,won,
+      ...(g.itemPoolVersion>=6 ? {cardId:p.two?null:(hidden.has(p.id)?p.hand.at(-1)?.id:held.get(p.id)?.id),
+        public:!hidden.has(p.id)} : {}),
+      contenders,
+      silver:m.kind==='blind'?2:m.silver,gold:m.gold,rank:card?.rank??null,suit:card?.suit??null});
+  }
+  g.award = { batch: g.batch, entries, lots, rewards, received, market: [...g.market], ...(g.pressure ? {pressure:g.pressure} : {}) };
   g.lastAward = g.award;
   for (const x of lots) {
     const c = g.market.find((c) => c.id === x.card);
@@ -219,6 +313,7 @@ export function pickPeek(g, p, m, now) {
   p.hand.push(c);
   g.discard.push(...p.two.filter((x) => x !== c));
   p.two = null;
+  if(g.itemPoolVersion>=6 && p.draftTrace?.length) p.draftTrace.at(-1).cardId=c.id;
   g.ready.push(p.id);
   if (!active(g).some((p) => p.two)) phase(g, 'award', now);
 }
