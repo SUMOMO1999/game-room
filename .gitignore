@@ -27,3 +27,6 @@ AGENTS.md
 # Local AI instructions and private drawing release plan
 .cursor/
 /docs/plans/draw-and-guess-v1.md
+
+# Game editions delivered only to signed-in players
+/server/private/
