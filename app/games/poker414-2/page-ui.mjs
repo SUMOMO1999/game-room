@@ -1,6 +1,6 @@
 import { renderCard, renderCardBack, renderPatternBadge } from './art.mjs';
 import { makeDeck } from './cards.mjs';
-import { handLayout, publicLayout } from './layout.mjs';
+import { handLayout, tableCards } from './layout.mjs';
 import { poker414Selection } from './presentation.mjs';
 import { createPoker414Motion, poker414MotionPlan } from './motion-ui.mjs';
 import { createGameAudio } from '../../game-audio.mjs';
@@ -24,14 +24,14 @@ export function mountPoker414Page({ root, preview = false, practice = false, onA
   root.innerHTML = `<div class="p414-shell">
     <header class="p414-header room-header">
       <div class="p414-brand"><strong>414 <small>窜火箭</small></strong><span>${preview ? '操作小样 · 合成局面' : practice ? '单人练习 · 电脑对手' : '棋牌室'}</span></div>
-      <div class="room-toolbar" data-chat-notice-anchor><div class="p414-toolbar room-toolbar-actions">${button('chat-toggle', '聊天 <span id="chat-unread" class="chat-unread" hidden></span>', 'class="chat-toggle room-toolbar-action" aria-controls="room-chat" aria-expanded="false" hidden')}${button('p414-settings', '设置', 'class="room-toolbar-action"')}${button('p414-exit', '×', `class="p414-close room-toolbar-action room-toolbar-exit" aria-label="${practice ? '返回大厅' : '退出房间'}"`)}</div></div>
+      <div class="p414-quick"></div><div class="room-toolbar" data-chat-notice-anchor><div class="p414-toolbar room-toolbar-actions">${button('chat-toggle', '聊天 <span id="chat-unread" class="chat-unread" hidden></span>', 'class="chat-toggle room-toolbar-action" aria-controls="room-chat" aria-expanded="false" hidden')}${button('p414-settings', '设置', 'class="room-toolbar-action"')}${button('p414-exit', '×', `class="p414-close room-toolbar-action room-toolbar-exit" aria-label="${practice ? '返回大厅' : '退出房间'}"`)}</div></div>
     </header>
     <div class="p414-room-line"><span>${practice ? '本机练习' : '房间'} <b id="p414-code"></b></span>${button('p414-invite', '复制邀请', practice ? 'hidden' : '')}<span id="p414-observers"></span></div>
     <section id="p414-roster" class="p414-roster" aria-label="逆时针行动顺序"></section>
     <main class="p414-table">
-      <div class="p414-table-heading"><strong id="p414-turn"></strong><span id="p414-effect" class="p414-effect" role="status" aria-live="polite"></span><span id="p414-deck" class="p414-deck" aria-label="发牌牌堆" hidden>${renderCardBack()}</span>${button('p414-inspect', '看公牌')}</div>
+      <div class="p414-table-heading"><strong id="p414-turn"></strong><div class="p414-target"><strong id="p414-target-label"></strong><span id="p414-window" role="timer"></span></div><span id="p414-effect" class="p414-effect" role="status" aria-live="polite"></span><span id="p414-deck" class="p414-deck" aria-label="发牌牌堆" hidden>${renderCardBack()}</span>${button('p414-inspect', '看公牌')}</div>
       <div id="p414-waiting" class="p414-waiting" hidden><p class="p414-eyebrow">EVERYONE AT THE TABLE</p><h1>坐好了，就开始。</h1><p id="p414-ready-description"></p><div class="p414-waiting-actions">${button('p414-ready', '准备好了', 'class="p414-primary"')}${button('p414-start', '开始游戏', 'class="p414-primary"')}${button('p414-role', '改为观战')}</div><p id="p414-start-reason"></p><p id="p414-cancellation" hidden></p><p>两副牌 · 3～8人 · 先出完获胜</p></div>
-      <div id="p414-playing" class="p414-playing"><div id="p414-public" class="p414-public" aria-label="全部已出公牌"></div><div class="p414-target"><div><strong id="p414-target-label"></strong><span id="p414-window" role="timer"></span></div><div id="p414-target-cards" aria-label="当前要压的牌"></div></div></div>
+      <div id="p414-playing" class="p414-playing"><div id="p414-public" class="p414-public" aria-label="全部已出公牌"><div id="p414-archive"></div><div id="p414-target-cards" aria-label="当前要压的牌"></div><div class="p414-empty" aria-hidden="true"><b>4 · A · 4</b></div></div></div>
       <div id="p414-result" class="p414-result" hidden><h1 id="p414-result-title"></h1><p id="p414-result-note"></p><div id="p414-result-scores"></div>${button('p414-rematch', '再来一局', 'class="p414-primary"')}</div>
     </main>
     <section id="p414-actions" class="p414-actions" aria-label="出牌操作" data-chat-dismiss-notices>${button('p414-hook', '勾 ＋1', 'class="p414-response"')}${button('p414-fork', '叉 ＋2', 'class="p414-response"')}${button('p414-play', '出牌', 'class="p414-primary"')}${button('p414-pass', '不出')}</section>
@@ -84,39 +84,74 @@ export function mountPoker414Page({ root, preview = false, practice = false, onA
   }
   const interactive = () => !!view && !concealed && !pending && connection === 'online' && view.canAct !== false;
   function request(type, fields = {}) { if (interactive()) invoke(onAction, type, fields); }
+  const shell = root.querySelector('.p414-shell');
+  const quick = shell.querySelector('.p414-quick');
+  let history = [], activeCount = 0;
+  function placeTools(short) {
+    const inspect = $('p414-inspect'), clear = $('p414-clear'), hint = $('p414-practice-hint');
+    if (short && !quick.contains(inspect)) {
+      quick.append(inspect, ...(hint ? [hint] : []), clear);
+    } else if (!short && quick.contains(inspect)) {
+      shell.querySelector('.p414-table-heading').append(inspect);
+      shell.querySelector('.p414-hand-heading').append(...(hint ? [hint] : []), clear);
+    }
+  }
   function resize() {
     if (destroyed) return;
-    const editing = !!document.activeElement?.matches('input,textarea')
-      && !document.activeElement.matches('input[type="checkbox"],input[type="radio"],input[type="range"]');
     const frame = roomViewportFrame(window,document);
     document.documentElement.style.setProperty('--p414-height', `${frame.height}px`);
     document.documentElement.style.setProperty('--p414-top', `${frame.top}px`);
     if (frame.resetScroll && (window.scrollX || window.scrollY)) window.scrollTo(0, 0);
-    const width = $('p414-hand').clientWidth;
-    if (view && width >= 44) {
-      const overlap = overlapHand && view.selfRole === 'player';
-      const geometry = handLayout(width, view.selfRole === 'spectator' ? 0 : view.hand.length, { short: frame.height < 500, maxHeight: frame.height < 500 ? frame.height * .38 : frame.height * .40, overlap });
-      const hand = $('p414-hand');
+    if (!view) return;
+    const playing = !$('p414-hand-section').hidden;
+    const short = playing && frame.width > frame.height && frame.height <= 540;
+    shell.classList.toggle('is-spectator', view.selfRole === 'spectator');
+    shell.dataset.board = !playing ? 'other' : short ? 'short' : 'full';
+    shell.classList.toggle('is-tight', frame.height <= 650 || frame.width <= 360);
+    shell.classList.toggle('many-seats', view.players.length > 4);
+    shell.style.setProperty('--seats', view.players.length);
+    const little = playing && !short && frame.height <= 580 && frame.width <= 550;
+    shell.classList.toggle('little', little);
+    shell.classList.toggle('crowded-history', (little || short) && view.hand.length >= 30 && history.length > 0);
+    const host = little && !practice ? shell.querySelector('.p414-room-line') : shell.querySelector('.p414-header');
+    if (quick.parentNode !== host) host.insertBefore(quick, host.querySelector('.room-toolbar'));
+    placeTools((short || little) && view.selfRole === 'player');
+    const hand = $('p414-hand'), width = hand.clientWidth;
+    const area = $('p414-public');
+    if (playing && width >= 44 && view.selfRole === 'player') {
+      const overlap = overlapHand, count = view.hand.length;
+      const preferred = Math.floor(frame.height * (short ? .38 : .40));
+      const space = area.clientHeight + hand.offsetHeight;
+      const reserve = tableCards(area.clientWidth, 0, history, activeCount).minimum;
+      const budget = Math.min(preferred, Math.max(44, space - reserve - 12));
+      const geometry = handLayout(width, count, { short, maxHeight:budget, overlap, tight:short || frame.width <= 360, little, adaptive:true });
       hand.classList.toggle('is-overlapped', overlap);
+      hand.classList.toggle('tight-overlap', overlap && geometry.gap < 7);
       hand.style.setProperty('--hand-columns', geometry.columns);
       hand.style.setProperty('--hand-card-w', `${geometry.cardWidth}px`);
       hand.style.setProperty('--hand-card-h', `${geometry.cardHeight}px`);
       hand.style.setProperty('--hand-step', `${geometry.step ?? geometry.cardWidth}px`);
       hand.style.setProperty('--hand-row-gap', `${geometry.gap}px`);
       hand.style.setProperty('--hand-tracks', `${geometry.columns > 1 ? `repeat(${geometry.columns - 1}, ${geometry.step ?? geometry.cardWidth}px) ` : ''}${geometry.cardWidth}px`);
+      hand.classList.toggle('index-only', geometry.cardHeight < 63);
     }
-    const publicNode = $('p414-public');
-    if (view && publicNode.clientWidth) {
-      const visibleGroups=view.phase==='finished'?view.publicGroups.slice(-1):view.publicGroups;
-      const geometry = publicLayout(publicNode.clientWidth, publicNode.clientHeight, visibleGroups.map(group => group.cards), { compact: frame.height < 540 && frame.width > frame.height });
-      publicNode.style.setProperty('--public-card-w', `${geometry.cardWidth}px`);
-      publicNode.style.setProperty('--public-card-h', `${geometry.cardHeight}px`);
-      publicNode.style.setProperty('--public-gap', `${geometry.gap}px`);
-      publicNode.style.setProperty('--public-mark-size', `${Math.max(12, Math.min(60, publicNode.clientHeight * .6, publicNode.clientWidth * .1))}px`);
+    if (area.clientWidth) {
+      const {face, past, pastHeight} = tableCards(area.clientWidth, area.clientHeight, history, activeCount);
+      area.classList.toggle('compact-history', !!pastHeight);
+      $('p414-archive').classList.toggle('short-indices', pastHeight < Math.max(17, Math.round(past * 1.35)));
+      for (const [node,size] of [[$('p414-archive'),past],[$('p414-target-cards'),face]]) {
+        node.style.setProperty('--face-w', size + 'px');
+        node.style.setProperty('--face-h', (node.id === 'p414-archive' && pastHeight || Math.round(size*1.35)) + 'px');
+        node.classList.toggle('index-only', size < 46);
+      }
     }
   }
   const viewport = mountGameViewport({ coherent:true, window, document, sync: resize, recoveryDelays: [80, 250] });
-  const observer = new window.ResizeObserver(resize); observer.observe($('p414-hand')); observer.observe($('p414-public'));
+  let pendingFrame;
+  const observer = new window.ResizeObserver(() => {
+    if (pendingFrame == null) pendingFrame = window.requestAnimationFrame(() => { pendingFrame = null; resize(); });
+  });
+  observer.observe($('p414-hand')); observer.observe($('p414-public'));
 
   function selectedAnalysis() {
     return poker414Selection(view ? { ...view, pending, connection, canAct: interactive() } : null, [...selected], { now: now(), includeChoices: false });
@@ -169,7 +204,8 @@ export function mountPoker414Page({ root, preview = false, practice = false, onA
   function updateCountdown() {
     if (!view || destroyed || concealed) return;
     const response = view.response, remaining = response ? Math.max(0, response.deadlineAt - now()) : 0;
-    $('p414-window').textContent = response ? remaining ? `可${response.action === 'hook' ? '勾' : '叉'} · ${(remaining / 1000).toFixed(1)}秒` : '响应结束 · 普通出牌不限时' : view.phase === 'playing' ? '普通出牌不限时' : '';
+    $('p414-window').textContent = response ? remaining ? `可${response.action === 'hook' ? '勾' : '叉'} · ${(remaining / 1000).toFixed(1)}秒` : '响应结束' : '';
+    $('p414-window').title = response && !remaining ? '普通出牌不限时' : '';
     $('p414-window').classList.toggle('is-active', remaining > 0);
     actionState();
     if (response && !remaining && expiryReported !== response.id) {
@@ -186,7 +222,7 @@ export function mountPoker414Page({ root, preview = false, practice = false, onA
       content.innerHTML = `<p>54种牌面，各有两个独立实体。以下只展示图形，不包含任何真实手牌。</p><div class="p414-art-badges">${renderCardBack()}${[1,2,3].map(level => renderPatternBadge({kind:'rocket',level})).join('')}${[3,4,5,6,7,8].map(count => renderPatternBadge({kind:'bomb',count})).join('')}</div><div class="p414-inspector-cards">${makeDeck().filter(card => card.copyId === 0).map(card => renderCard(card,{interactive:false})).join('')}</div>`;
     } else if (kind === 'members') {
       const orderedPlayers = view.actionOrder.map(id => view.players.find(player => player.id === id)).filter(Boolean);
-      content.innerHTML = `<p>${practice ? '电脑只看自己的手牌与公牌；练习不计正式积分。' : preview ? '小样不查询真实积分。' : '累计积分来自最近一次已确认查询，游戏进行中不会预扣分。'}</p><p>${local ? '' : Number.isFinite(view.scoresReadAt) ? `读取于 ${escape(new Date(view.scoresReadAt).toLocaleTimeString())}` : '尚未确认读取时间'} ${local ? '' : button('p414-score-refresh', '刷新积分')}</p><div class="p414-member-list">${orderedPlayers.map((player, index) => `<div><strong>${index + 1} · ${escape(player.name)}${player.id === view.selfId ? ' · 我' : ''}</strong><span>${player.count}张${practice ? '' : ` · 累计 ${Number.isSafeInteger(player.total) ? player.total : '待确认'}`}</span></div>`).join('')}</div><p>${view.spectators.length}位观众${view.spectators.length ? ' · ' + view.spectators.map(player => escape(player.name)).join('、') : ''}</p>`;
+      content.innerHTML = `<p>${practice ? '电脑只看自己的手牌与公牌；练习不计正式积分。' : preview ? '小样不查询真实积分。' : '累计积分来自最近一次已确认查询，游戏进行中不会预扣分。'}</p><p>${local ? '' : Number.isFinite(view.scoresReadAt) ? `读取于 ${escape(new Date(view.scoresReadAt).toLocaleTimeString())}` : '尚未确认读取时间'} ${local ? '' : button('p414-score-refresh', '刷新积分')}</p><div class="p414-member-list">${orderedPlayers.map((player, index) => `<div><strong>${index + 1} · ${escape(player.name)}${player.id === view.selfId && player.name !== '我' ? ' · 我' : ''}</strong><span>${player.count}张${practice ? '' : ` · 累计 ${Number.isSafeInteger(player.total) ? player.total : '待确认'}`}</span></div>`).join('')}</div><p>${view.spectators.length}位观众${view.spectators.length ? ' · ' + view.spectators.map(player => escape(player.name)).join('、') : ''}</p>`;
     } else {
       const groups = view.selfRole === 'spectator' ? [...view.players.map(player => ({ label: `${player.name} · ${player.count}张`, cards: player.hand })), ...view.publicGroups] : view.publicGroups;
       content.innerHTML = groups.length ? groups.map(group => `<section><h3>${escape(group.label)}</h3><div class="p414-inspector-cards">${group.cards.map(card => renderCard(card, { interactive: false })).join('')}</div></section>`).join('') : '<p>还没有出牌。</p>';
@@ -220,7 +256,7 @@ export function mountPoker414Page({ root, preview = false, practice = false, onA
         if (unique) selected = new Set(unique);
       }
     }
-    const shell = root.querySelector('.p414-shell'); shell.classList.remove('is-concealed');
+    shell.classList.remove('is-concealed');
     shell.classList.toggle('has-small-hand', view.selfRole === 'player' && view.hand.length > 0 && view.hand.length <= 6);
     shell.classList.toggle('has-public', view.publicGroups.length > 0);
     $('p414-code').textContent = view.roomCode;
@@ -231,7 +267,7 @@ export function mountPoker414Page({ root, preview = false, practice = false, onA
     root.classList.toggle('is-your-turn', view.phase === 'playing' && view.selfRole === 'player' && view.turnPlayerId === view.selfId);
     $('p414-roster').innerHTML = view.actionOrder.map((id, index) => {
       const player = view.players.find(candidate => candidate.id === id);
-      return `<div data-player-id="${escape(id)}" class="p414-seat${id === view.turnPlayerId && view.phase === 'playing' ? ' is-current' : ''}${id === view.selfId ? ' is-self' : ''}"><span class="p414-seat-order">${index + 1}</span><div><strong title="${escape(player.name)}">${escape(player.name)}${id === view.selfId ? ' · 我' : ''}</strong><small>${view.phase === 'waiting' ? player.ready ? '已准备' : '未准备' : `${player.count}张`}${id === view.turnPlayerId && view.phase === 'playing' ? ' · 出牌' : id === view.firstPlayerId ? ' · 先手' : ''}${player.connected === false ? ' · 离线' : ''}</small></div></div>`;
+      return `<div data-player-id="${escape(id)}" class="p414-seat${id === view.turnPlayerId && view.phase === 'playing' ? ' is-current' : ''}${id === view.selfId ? ' is-self' : ''}"><span class="p414-seat-order">${index + 1}</span><div><strong title="${escape(player.name)}">${escape(player.name)}${id === view.selfId && player.name !== '我' ? ' · 我' : ''}</strong><small>${view.phase === 'waiting' ? player.ready ? '已准备' : '未准备' : `${player.count}张`}${id === view.turnPlayerId && view.phase === 'playing' ? ' · 出牌' : id === view.firstPlayerId ? ' · 先手' : ''}${player.connected === false ? ' · 离线' : ''}</small></div></div>`;
     }).join('');
     $('p414-waiting').hidden = view.phase !== 'waiting';
     $('p414-playing').hidden = !['playing', 'dealing', 'finished'].includes(view.phase);
@@ -248,9 +284,20 @@ export function mountPoker414Page({ root, preview = false, practice = false, onA
     $('p414-start-reason').textContent = view.players.length < 3 ? '至少需要3位玩家。' : !view.players.every(player => player.ready) ? '等所有玩家准备好，再开始。' : '大家都准备好了，由房主开始。';
     $('p414-cancellation').textContent = view.cancellationNote || ''; $('p414-cancellation').hidden = !view.cancellationNote;
     const displayedPublic=view.phase==='finished'?view.publicGroups.slice(-1):view.publicGroups;
-    $('p414-public').innerHTML = displayedPublic.length ? displayedPublic.map(group => `<div class="p414-public-group" style="width:calc(${group.cards.length} * (var(--public-card-w,24px) + 1px) - 1px)"><small title="${escape(group.label)}">${escape(group.label)}</small><div>${group.cards.map(card => renderCard(card, { interactive: false, compact: true })).join('')}</div></div>`).join('') : '<div class="p414-empty" aria-hidden="true"><b>4 · A · 4</b></div>';
-    $('p414-target-label').textContent = view.target ? `当前目标 · ${view.target.label}` : view.phase === 'dealing' ? '牌局正在发牌，发完后由先手领出' : '新一轮 · 自由领出';
-    $('p414-target-cards').innerHTML = view.target?.cards.map(card => renderCard(card, { interactive: false })).join('') || '';
+    // The live group stays in the public pile for motion and inspection.
+    const target = view.phase === 'playing' ? view.target : null;
+    const previousGroups = displayedPublic.filter(group => !target || group.id !== (target.rootId ?? target.id));
+    history = previousGroups.map(group => group.cards.length);
+    activeCount = target?.cards.length ?? 0;
+    const print = card => renderCard(card, {interactive:false, compact:true});
+    $('p414-archive').innerHTML = previousGroups.map(group => {
+      const seat = view.actionOrder.indexOf(group.ownerId) + 1;
+      return `<div class="p414-public-group" data-owner="${seat}" role="group" aria-label="${escape(group.label)}" title="${escape(group.label)}">${group.cards.map(print).join('')}</div>`;
+    }).join('');
+    $('p414-target-label').textContent = view.phase !== 'playing' ? '' : target ? target.label.replace(/^(.{5}).+?( · )/u,'$1…$2') : '自由领出';
+    $('p414-target-label').title = target?.label ?? '';
+    $('p414-target-cards').innerHTML = target?.cards.map(print).join('') ?? '';
+    shell.classList.toggle('has-target', !!target);
     $('p414-hand-label').textContent = view.selfRole === 'spectator' ? '全知观战 · 可看所有已发手牌' : `我的手牌 · ${view.hand.length}`;
     $('p414-selection').hidden = view.selfRole === 'spectator'; $('p414-clear').hidden = view.selfRole === 'spectator';
     $('p414-overlap-control').hidden = view.selfRole === 'spectator';
@@ -348,8 +395,10 @@ export function mountPoker414Page({ root, preview = false, practice = false, onA
     }
     view = null; selected.clear(); handSignature = null; inspectorKind = null; concealed = true;
     for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
-    for (const id of ['p414-roster', 'p414-hand', 'p414-public', 'p414-target-cards', 'p414-result-scores', 'p414-inspector-content', 'p414-host-choice']) $(id).replaceChildren();
+    for (const id of ['p414-roster', 'p414-hand', 'p414-archive', 'p414-target-cards', 'p414-result-scores', 'p414-inspector-content', 'p414-host-choice']) $(id).replaceChildren();
     for (const id of ['p414-turn', 'p414-result-title', 'p414-result-note', 'p414-target-label', 'p414-window', 'p414-observers', 'p414-cancellation']) $(id).textContent = '';
+    $('p414-turn').removeAttribute('title'); $('p414-target-label').removeAttribute('title');
+    history = []; activeCount = 0;
     root.classList.remove('is-your-turn'); root.querySelector('.p414-shell').classList.add('is-concealed');
     connectionState(); if (message) feedback(message);
   }
@@ -362,7 +411,7 @@ export function mountPoker414Page({ root, preview = false, practice = false, onA
     setPending(value) { if (!destroyed) { pending = Boolean(value); connectionState(); } },
     destroy() {
       if (destroyed) return;
-      conceal(); destroyed = true; objectMotion.destroy(); window.clearInterval(clockTimer); observer.disconnect(); viewport.destroy(); removeAppearance(); settings.destroy(); audioControls.destroy(); audio.close(); disposers.forEach(dispose => dispose());
+      conceal(); destroyed = true; objectMotion.destroy(); window.clearInterval(clockTimer); observer.disconnect(); if (pendingFrame != null) window.cancelAnimationFrame(pendingFrame); viewport.destroy(); removeAppearance(); settings.destroy(); audioControls.destroy(); audio.close(); disposers.forEach(dispose => dispose());
     },
   };
 }

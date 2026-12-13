@@ -8,7 +8,7 @@ import { COLOR_PALETTES, chooseColorPalette, currentColorPalette, safeAppearance
 // Device presentation only. Explicit consumers own their existing layout,
 // controls and lifecycle; Sanguosha never enters this module's mount path.
 export const APPEARANCE_STORAGE_KEY=entryStorageKey('game-room.appearance.v1');
-export const APPEARANCE_SCOPES=Object.freeze(['rummikub','army-flip','flying-chess','draw-and-guess','poker414-2','hyakki-trading','parks','lobby','practice-hub','wordbank','catalog']);
+export const APPEARANCE_SCOPES=Object.freeze(['rummikub','army-flip','flying-chess','draw-and-guess','poker414-2','hyakki-trading','parks','lobby','practice-hub','wordbank','catalog','bull','sketch-relay','avalon','outpost']);
 const installed=new WeakMap(),pickers=new WeakMap(),menus=new WeakMap();
 const clone=value=>structuredClone(value);
 const errorText=result=>typeof result.error==='string'?result.error:result.error?.message||'无法采用这份外观。';

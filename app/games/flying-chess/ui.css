@@ -471,6 +471,22 @@ body.flying-screen {
   .flying-player > strong { font-size: 11px; }
   .flying-player > small { font-size: 9px; }
 }
+/* Keep the whole map above the controls on short portrait screens. */
+@container flying-viewport (orientation: portrait) and (max-height: 620px) and (max-width: 420px) {
+  .flying-page { --gap: 3px; --board-padding: 3px; --deck-height: 174px; }
+  .flying-control-panel { padding: 5px; }
+}
+@container flying-viewport (orientation: portrait) and (min-width: 421px) and (max-width: 700px) and (min-aspect-ratio: 2/3) {
+  .flying-page:has(#flying-live:not([hidden])) { --gap: 4px; --board-padding: 4px; --deck-height: 110px; }
+  .flying-control-panel:has(#flying-live:not([hidden])) { padding: 5px; }
+  #flying-live { grid-template-columns: minmax(0, 1fr) minmax(184px, 47%); gap: 5px 8px; align-content: center; }
+  #flying-live .flying-stage-row { grid-area: 1 / 1 / 3; padding: 3px; gap: 6px; }
+  #flying-live .flying-plane-grid { grid-area: 1 / 2; }
+  #flying-live .flying-actions { grid-area: 2 / 2; }
+  #flying-live .flying-plane-grid:empty + .flying-actions { grid-row: 1 / 3; align-self: center; }
+  .flying-die { --die-size: 38px; width: 64px; height: 67px; }
+  .flying-stage { font-size: 14px; }
+}
 @container flying-viewport (orientation: portrait) and (max-width: 375px) {
   .flying-page { --edge-x: 7px; --gap: 5px; }
   .flying-brand { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; font-size: 16px; }

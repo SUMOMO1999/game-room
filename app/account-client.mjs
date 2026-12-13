@@ -15,6 +15,12 @@ const listeners = new Set();
 const loopback = () => ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(globalThis.location?.hostname);
 const signature = (value) => JSON.stringify([value.mode, value.authenticated, value.userKey, value.csrf]);
 const copy = (value) => structuredClone(value);
+export const INVESTIGATION_OWNER_KEY = entryStorageKey('type-help.offline-owner.v1');
+export const OUTPOST_OWNER_KEY = entryStorageKey('outpost.offline-owner.v1');
+export const outpostKey = key=>entryStorageKey('outpost.saved.v1:'+key);
+export function lockOutpost() {
+  try { globalThis.localStorage?.removeItem(OUTPOST_OWNER_KEY); } catch {}
+}
 const DRAFT_OWNER_KEY = entryStorageKey('game-room.private-draft-owner.v1');
 // This marker is only the last verified identity's non-authorizing local namespace.
 // It never restores authentication, a CSRF value, a seat or a private view.
@@ -58,6 +64,20 @@ function update(next, force = false, { preserveDraft = false } = {}) {
     generation += 1;
   }
   if(next.authenticated) retainDraftOwner(null);
+  // An expired session stops cloud uploads. Local play ends on deliberate sign-out,
+  // confirmed revocation or account switch. Never put login data in the marker.
+  try {
+    const old=globalThis.localStorage?.getItem(OUTPOST_OWNER_KEY);
+    if(old && ((next.authenticated && old!==next.userKey)||verification==='anonymous'))lockOutpost();
+  } catch {}
+  if (verification === 'anonymous' || verification === 'verified') {
+    try {
+      const owner = JSON.parse(globalThis.localStorage?.getItem(INVESTIGATION_OWNER_KEY) ?? 'null');
+      if (owner && (!next.authenticated || next.userKey !== owner.userKey)) {
+        globalThis.localStorage.removeItem(INVESTIGATION_OWNER_KEY);
+      }
+    } catch { /* An unusable marker cannot open the offline reader. */ }
+  }
   state = next;
   for (const listener of [...listeners]) { try { listener(accountState()); } catch { /* Isolate page subscribers. */ } }
   return accountState();
@@ -260,6 +280,6 @@ export async function logoutAccount() {
   }
 }
 export function loginHref(returnTo = '/') {
-  if (typeof returnTo !== 'string' || !/^(?:\/|\/noname\.html|\/last-hand\.html(?:\?code=\d{6})?|\/\?room=\d{6}|\/(?:room|army|flying|drawing|poker414|hyakki)\.html\?code=\d{6})$/.test(returnTo)) returnTo = '/';
+  if (typeof returnTo !== 'string' || !/^(?:\/|\/noname\.html|\/(?:type-help|outpost)\.html|\/last-hand\.html(?:\?code=\d{6})?|\/\?room=\d{6}|\/(?:room|army|flying|drawing|poker414|hyakki|bull|sketch-relay|avalon)\.html\?code=\d{6})$/.test(returnTo)) returnTo = '/';
   return gamePath(`/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
 }

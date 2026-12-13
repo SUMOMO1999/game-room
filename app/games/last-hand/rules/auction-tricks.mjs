@@ -1,3 +1,4 @@
+import { choiceEnabled, lockedCard, mayBeMarked } from './expansion.mjs';
 // Only the two participants get a receipt with card faces. Public bids carry seat IDs only.
 export const trickRows = [
   { key:'blindSwap', name:'暗中换手', tier:2, icon:'shifter', hint:'送一张手牌，盲换对手一张',
@@ -10,6 +11,7 @@ export const trickRows = [
 
 const swapId = 'guild-blindSwap';
 const lienId = 'guild-scoreLien';
+const itemsForExtraOrder=new Set(['guild-cardBid','guild-noBlind','guild-muteSkill']);
 const count = seat => seat.handCount ?? seat.hand?.length ?? 0;
 const canSwap = seat => !seat.swapped && count(seat) >= 1 && count(seat) <= 5;
 export function trickTarget(key, actor, target, scoreOnly, batch) {
@@ -39,7 +41,7 @@ export function settleTricks(g, seats, shuffle, random, rewards) {
     const order = actor.pending;
     const target = seats.find(p => p.id === order.target);
     const swap = order.item === swapId;
-    if (!trickTarget(swap ? 'blindSwap' : 'scoreLien',actor,target,!!g.scoreOnly,g.batch)) {
+    if (!swap && !mayBeMarked(g,target) || !trickTarget(swap ? 'blindSwap' : 'scoreLien',actor,target,!!g.scoreOnly,g.batch)) {
       rewards.push({id:actor.id,text:'目标已被使用，保留道具'});
       continue;
     }
@@ -47,8 +49,13 @@ export function settleTricks(g, seats, shuffle, random, rewards) {
       const index = actor.hand.findIndex(c => c.id === order.offer);
       if (index < 0) throw Error('换出的手牌已失效');
       // Conceal the hand order with a private random cut. Each visible back selects a distinct card.
-      const count = target.hand.length;
-      const other = (Math.floor(random(g) * count) + (order.back ?? 0)) % count;
+      const available = target.hand.map((card,index)=>({card,index})).filter(({card})=>!choiceEnabled(g) ||
+        (target.pending?.offer!==card.id && !lockedCard(target,card.id)));
+      if (!available.length) {
+        rewards.push({id:actor.id,text:'没有可交换的牌，保留道具'});
+        continue;
+      }
+      const other = available[(Math.floor(random(g) * available.length) + (order.back ?? 0)) % available.length].index;
       const sent = actor.hand[index], received = target.hand[other];
       giveCard(actor,target,sent);
       giveCard(target,actor,received);
@@ -78,7 +85,7 @@ export function trickProblem(g, enabled) {
           !trickTarget(swap ? 'blindSwap' : 'scoreLien', p, target, !!g.scoreOnly, g.batch) ||
           (swap ? !p.hand.some(c => c.id === order.offer) : order.offer != null) ||
           (order.back != null && (!swap || !Number.isInteger(order.back) || order.back < 0 || order.back >= target.hand.length))) return true;
-    } else if (order?.offer != null || order?.target != null || order?.back != null) return true;
+    } else if (!(choiceEnabled(g) && itemsForExtraOrder.has(order?.item)) && (order?.offer != null || order?.target != null || order?.back != null)) return true;
     if (p.scoreLien !== undefined) {
       const mark = p.scoreLien;
       if (!enabled || !g.scoreOnly || !mark || !Number.isInteger(mark.batch) || mark.batch < 1 ||

@@ -11,7 +11,8 @@ export const marketRows=rows.map(([key,name,family,tier,kind,action,short,exampl
   short,example,kind,aim:action==='keep'?'one':'auction',
   ...(action==='keep'?{carry:true}:{marketAction:action})}));
 export function effectiveQuote(order) {
-  return order.item==='guild-silversmith' ? {gold:1,silver:0} : order;
+  return order.item==='guild-silversmith' ? {gold:1,silver:0} :
+    order.pledged ? {gold:order.gold,silver:order.silver+order.pledged} : order;
 }
 export function compareBids(left,right) {
   const a=effectiveQuote(left), b=effectiveQuote(right);

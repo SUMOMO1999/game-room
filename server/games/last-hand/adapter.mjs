@@ -1,4 +1,6 @@
-import { newMatch, defaults, settings, applyMove, viewFor, step, dueAt } from '../../../app/games/last-hand/rules/match.mjs';
+import { choicePoolVersion } from '../../../app/games/last-hand/rules/expansion-items.mjs';
+import { choiceEnabled, expansionProblem } from '../../../app/games/last-hand/rules/expansion.mjs';
+import { newMatch, defaults, settings, applyMove, viewFor, step, dueAt, seatDeadline } from '../../../app/games/last-hand/rules/match.mjs';
 import { version, phaseMs } from '../../../app/games/last-hand/rules/table.mjs';
 import { opponent } from '../../../app/games/last-hand/rules/opponent.mjs';
 import {
@@ -9,7 +11,7 @@ import {
 } from '../../../app/games/last-hand/rules/catalog.mjs';
 import { trickProblem } from '../../../app/games/last-hand/rules/auction-tricks.mjs';
 import { pressureProblem } from '../../../app/games/last-hand/rules/auction-pressure.mjs';
-import { handcraftPoolVersion, bestPointsVersion, handcraftSurvivalVersion, usesHandcraft } from '../../../app/games/last-hand/rules/handcraft.mjs';
+import { handcraftPoolVersion, bestPointsVersion, handcraftSurvivalVersion, usesHandcraft, openPoolVersion, openPointsVersion, openSurvivalVersion, usesOpenRoutes } from '../../../app/games/last-hand/rules/handcraft.mjs';
 import {expandedPoolVersion,expandedPointsVersion,expandedSurvivalVersion,usesExpandedPool} from '../../../app/games/last-hand/rules/expanded-pool.mjs';
 import { routePoolVersion } from '../../../app/games/last-hand/rules/route-items.mjs';
 import { buildPoolVersion } from '../../../app/games/last-hand/rules/build-items.mjs';
@@ -30,7 +32,8 @@ const fields = {
   pick: ['item'],
   light: [],
   ledger: [],
-  seal: ['kind', 'silver', 'gold', 'card', 'item','fallback','target','offer','back'],
+  choiceSkill: ['key', 'card', 'second', 'target', 'rank', 'silver'],
+  seal: ['skill', 'kind', 'silver', 'gold', 'card', 'item','fallback','target','offer','back'],
   peek: ['card'],
   submit: ['ids'],
   attack: ['target'],
@@ -54,6 +57,11 @@ function validate(a) {
   if (m.type === 'seal' && (m.target != null && (typeof m.target !== 'string' || m.target.length>128) ||
       m.offer != null && (typeof m.offer !== 'string' || m.offer.length>32) ||
       m.back != null && (!integer(m.back) || m.back>=5))) return invalid('干扰目标无效');
+  const shortId = (value, limit) => typeof value === 'string' && value.length > 0 && value.length <= limit;
+  if (m.type === 'choiceSkill' && (!shortId(m.key, 32) ||
+      ['card','second','target'].some(key=>m[key] != null && !shortId(m[key], key==='target' ? 128 : 32)) ||
+      ['rank','silver'].some(key=>m[key] != null && !integer(m[key]))) ||
+      m.skill != null && !shortId(m.skill, 80)) return invalid('技能选择无效');
   if (m.fallback != null && (typeof m.fallback !== 'string' || m.fallback.length>16)) return invalid('备选牌无效');
   if (m.type === 'eventPick' && (!integer(m.slot) || m.slot > 2) ||
       m.type === 'eventTarget' && (typeof m.target !== 'string' || m.target.length > 128) ||
@@ -83,15 +91,15 @@ function wrapResult(result) {
 export function stateProblem(saved) {
   const g = saved && tableState(saved);
   const savedScoring = g?.scoringVersion ?? 1;
-  const unsupportedItem = item => item?.pool === handcraftPoolVersion ? !usesHandcraft(savedScoring) || item.scoreOnly && !g.scoreOnly : item?.pool===expandedPoolVersion ? !usesExpandedPool(savedScoring) || g.scoreOnly && item.survival : item?.pool === routePoolVersion ? !usesRouteRules(savedScoring) :
+  const unsupportedItem = item => item?.pool === choicePoolVersion ? !choiceEnabled(g) || (g.scoreOnly ? item.survival : item.scoreOnly) : item?.pool === openPoolVersion ? !usesOpenRoutes(savedScoring) || (g.scoreOnly ? item.survival : item.scoreOnly) : item?.pool === handcraftPoolVersion ? !usesHandcraft(savedScoring) || item.scoreOnly && !g.scoreOnly : item?.pool===expandedPoolVersion ? !usesExpandedPool(savedScoring) || g.scoreOnly && item.survival : item?.pool === routePoolVersion ? !usesRouteRules(savedScoring) :
     !!item?.build && !usesBuildRules(savedScoring);
   if (
     !g ||
     g.ruleVersion !== version ||
-    ![1, legacySurvivalScoringVersion, weightedScoringVersion, previousPointsVersion, previousSurvivalVersion, routePointsVersion, survivalScoringVersion, doubleCoinPointsVersion, longStreetPointsVersion, longStreetSurvivalVersion, expandedPointsVersion, expandedSurvivalVersion, bestPointsVersion, handcraftSurvivalVersion].includes(savedScoring) ||
+    ![1, legacySurvivalScoringVersion, weightedScoringVersion, previousPointsVersion, previousSurvivalVersion, routePointsVersion, survivalScoringVersion, doubleCoinPointsVersion, longStreetPointsVersion, longStreetSurvivalVersion, expandedPointsVersion, expandedSurvivalVersion, bestPointsVersion, handcraftSurvivalVersion, openPointsVersion, openSurvivalVersion].includes(savedScoring) ||
     (hasWeightedRanks(savedScoring) && (g.scoreOnly !== true || g.interactionPointsVersion !== 2)) ||
-    ([previousSurvivalVersion, survivalScoringVersion, longStreetSurvivalVersion, expandedSurvivalVersion, handcraftSurvivalVersion].includes(savedScoring) && (g.settings?.mode!=='survival' || g.scoreOnly!==undefined)) ||
-    (usesHandcraft(savedScoring) ? g.itemPoolVersion !== handcraftPoolVersion : usesExpandedPool(savedScoring) ? g.itemPoolVersion !== expandedPoolVersion : usesRouteRules(savedScoring) ? g.itemPoolVersion !== routePoolVersion :
+    ([previousSurvivalVersion, survivalScoringVersion, longStreetSurvivalVersion, expandedSurvivalVersion, handcraftSurvivalVersion, openSurvivalVersion].includes(savedScoring) && (g.settings?.mode!=='survival' || g.scoreOnly!==undefined)) ||
+    (usesOpenRoutes(savedScoring) ? g.itemPoolVersion !== openPoolVersion : usesHandcraft(savedScoring) ? ![handcraftPoolVersion,choicePoolVersion].includes(g.itemPoolVersion) : usesExpandedPool(savedScoring) ? g.itemPoolVersion !== expandedPoolVersion : usesRouteRules(savedScoring) ? g.itemPoolVersion !== routePoolVersion :
       usesBuildRules(savedScoring) ? g.itemPoolVersion !== buildPoolVersion : (g.itemPoolVersion || 1) >= buildPoolVersion) ||
     (g.scoreOnly !== undefined && (g.scoreOnly !== true || g.settings?.mode !== 'score' ||
       ['attack','hit'].includes(g.phase) || g.attacker != null || g.hit != null || g.protected != null)) ||
@@ -129,6 +137,8 @@ export function stateProblem(saved) {
         p.hand.length > 12 ||
         !Array.isArray(p.relics) ||
         !Array.isArray(p.tools) ||
+        (p.offeredSkills != null && (!usesOpenRoutes(savedScoring) && !choiceEnabled(g) || typeof p.offeredSkills!=='object' || Array.isArray(p.offeredSkills) ||
+          Object.entries(p.offeredSkills).some(([id,count])=>items[id]?.kind!=='relic' || unsupportedItem(items[id]) || !integer(count) || count<1))) ||
         p.relics.some((id) => items[id]?.kind !== 'relic' || unsupportedItem(items[id])) ||
         p.tools.some((id) => items[id]?.kind !== 'tool' || unsupportedItem(items[id])) ||
         (usesBuildRules(savedScoring) && (!Array.isArray(p.draftTrace) || p.draftTrace.length>4 || !p.draftPosition ||
@@ -141,6 +151,7 @@ export function stateProblem(saved) {
     )
   )
     return '席位资源无效';
+  if (expansionProblem(g)) return '扩充技能记录无效';
   const allowInterference = usesHandcraft(savedScoring) && g.settings.expansion;
   if (pressureProblem(g,allowInterference) || trickProblem(g,allowInterference)) return '竞拍干扰记录无效';
   if (
@@ -210,7 +221,7 @@ export const adapter = {
   },
   actionConcurrencyProblem: (r, id, a) =>
     r.matchId === a.matchId ? null : { status: 409, code: 'SEAT_CHANGED', message: '上一场已结束' },
-  actionDeadline: (r, a) => (a.type === 'tableMove' ? r.game?.deadline : null),
+  actionDeadline: (r, a, id) => (a.type === 'tableMove' && r.game ? seatDeadline(tableState(r.game), id) : null),
   nextSystemStep: (g) =>
     g.status === 'playing'
       ? { matchId: g.matchId, seq: g.seq, epoch: g.epoch, deadline: dueAt(tableState(g)) }
@@ -245,6 +256,8 @@ export const adapter = {
   describeTimeout: () => '',
   turnTimeoutMs: () => 0,
   snapshotSchema: room => {
+    if (room.game && choiceEnabled(room.game)) return 35;
+    if (usesOpenRoutes(room.game?.scoringVersion)) return 34;
     if (usesHandcraft(room.game?.scoringVersion)) return 33;
     if (usesExpandedPool(room.game?.scoringVersion)) return 32;
     if (usesLongStreetTiers(room.game?.scoringVersion)) return 31;
@@ -258,6 +271,8 @@ export const adapter = {
   },
   snapshotProblem: (s) => {
     if (s.gameType !== gameType) return true;
+    if (s.game && choiceEnabled(s.game)) return s.schemaVersion !== 35;
+    if (usesOpenRoutes(s.game?.scoringVersion)) return s.schemaVersion !== 34;
     if (usesHandcraft(s.game?.scoringVersion)) return s.schemaVersion !== 33;
     if (usesExpandedPool(s.game?.scoringVersion)) return s.schemaVersion !== 32;
     if (usesLongStreetTiers(s.game?.scoringVersion)) return s.schemaVersion !== 31;

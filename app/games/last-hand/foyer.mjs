@@ -34,6 +34,30 @@ export function healthControl(cfg) {
   return select('health', '起始生命', choices.map(n => [n, n + ' 点' + (n === 3 ? '（旧桌）' : '')]),
     cfg.health, cfg.mode !== 'survival');
 }
+function seatControl(seats) {
+  return select('seats', '席位', [2, 3, 4, 5, 6].map(n => [n, n + ' 席']), seats);
+}
+export function waitingControls(cfg) {
+  return '<form class="setup" id="roomTimers" data-mode="' + cfg.mode + '">' +
+    seatControl(cfg.seats) + healthControl(cfg) + lengthControls(cfg) +
+    timeControls(cfg, true) + '</form>' +
+    '<div class="seatCommit"><small class="seatNote" id="seatNote" role="status"></small>' +
+    button('保存设置', 'saveTimers', '', 'gold sheetAction') + '</div>';
+}
+// An arrival can make a pending reduction invalid. Never silently change the chosen value
+// or re-render the form, which would throw away the host's other edits.
+export function updateSeatChoices(form, count) {
+  const seats = form.elements.seats;
+  for (const opt of seats.options) opt.disabled = Number(opt.value) < count;
+  const invalid = Number(seats.value) < count;
+  const warning = '已有 ' + count + ' 人入座，至少选 ' + count + ' 席。';
+  const note = form.nextElementSibling.querySelector('#seatNote');
+  const message = invalid ? warning : count + ' 人入座 · 空位电脑补齐\n修改后全员重新准备';
+  if (note.textContent !== message) note.textContent = message;
+  seats.setAttribute('aria-describedby', note.id);
+  seats.setCustomValidity(invalid ? warning : '');
+  form.nextElementSibling.querySelector('[data-act=saveTimers]').disabled = invalid;
+}
 export function setup(cfg, nick, online) {
   const modes = [
     ['score', '积分赛'],
@@ -47,12 +71,7 @@ export function setup(cfg, nick, online) {
     '<label>棋牌室昵称<input name="nick" maxlength="16" required value="' +
     esc(nick) +
     '"></label>' +
-    select(
-      'seats',
-      '席位',
-      [2, 3, 4, 5, 6].map((n) => [n, n + ' 席']),
-      cfg.seats,
-    ) +
+    seatControl(cfg.seats) +
     select('mode', '胜负', modes, cfg.mode) +
     lengthControls(cfg) +
     timeControls(cfg, false, !online) +
@@ -148,7 +167,7 @@ export function waiting(v) {
     s.seats +
     ' 席 · 空位由电脑入席</p><div class="roomTiming"><span>' +
     esc((s.mode === 'score' ? s.sections + ' 章 · ' + s.sections * 4 + ' 战。' : s.health + ' 点起始生命，第 ' + (s.sections * 4 + 1) + ' 战起追加决胜伤害。') + matchSummary(s) + decisionSummary(s)) + '</span>' +
-    (host ? button('调整赛程', 'editTimers') : '') + '</div><div class="waitingSeats">' +
+    (host ? button('牌桌设置', 'editTimers') : '') + '</div><div class="waitingSeats">' +
     Array.from({ length: s.seats }, (_, i) => {
       const p = v.players[i];
       return (

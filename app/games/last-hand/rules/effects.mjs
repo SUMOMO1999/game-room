@@ -1,6 +1,7 @@
+import { lockedCard, mutedSkill } from './expansion.mjs';
 import { items, activeAims, worksInPointsMatch, usesRouteRules } from './catalog.mjs';
 import { canMatchNeighbor, routePoolVersion } from './route-items.mjs';
-import { handcraftPoolVersion, usesHandcraft } from './handcraft.mjs';
+import { openPoolVersion, usesOpenRoutes, handcraftPoolVersion, usesHandcraft } from './handcraft.mjs';
 import { possibleEdits, editedHand } from './workshop.mjs';
 import { canPayTactic, spendTactic } from './survival-skills.mjs';
 import { usesExpandedPool } from './expanded-pool.mjs';
@@ -19,10 +20,12 @@ export function remaining(p, id) {
   return Math.max(0, 1 - (p.used[id] || 0));
 }
 export function useEffect(g, p, m) {
+  demand(!mutedSkill(p,m.item), '这项技能本战被封住了');
+  demand(![m.card,m.second].some(id=>id && lockedCard(p,id)), '锁住的牌本手只能作备牌');
   const item = Object.hasOwn(items, m.item) && items[m.item];
   demand(item && activeAims.has(item.aim) && remaining(p, item.id) > 0, '这个能力目前不能使用');
   if (item.pool === routePoolVersion) demand(usesRouteRules(g.scoringVersion), '这个牌桌使用旧版技能');
-  if (item.key) demand(item.pool === handcraftPoolVersion ? usesHandcraft(g.scoringVersion) : usesExpandedPool(g.scoringVersion), '这桌未启用新版奖池');
+  if (item.key) demand(item.pool === openPoolVersion ? usesOpenRoutes(g.scoringVersion) : item.pool === handcraftPoolVersion ? usesHandcraft(g.scoringVersion) : usesExpandedPool(g.scoringVersion), '这桌未启用新版奖池');
   demand(!g.scoreOnly || worksInPointsMatch(item), '这件物品用于生存赛');
   demand(!p.choice, '这手牌已经提交');
   const id = item.effect || item.id;

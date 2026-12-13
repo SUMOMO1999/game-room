@@ -2,7 +2,7 @@ import { handDamage, handTypes, handScoreRow, rankPointWeight, scoringVersion, h
 import { buildItems, buildShape, isOriginalRank, handBuildAward } from './build-items.mjs';
 
 import { canCarry } from './effects.mjs';
-import { bestPointsVersion, handcraftSurvivalVersion, handcraftPoolVersion } from './handcraft.mjs';
+import { usesBestPoints, usesHandType, usesOpenRoutes, openPoolVersion, handcraftPoolVersion } from './handcraft.mjs';
 import { patternFacts } from './pattern-skills.mjs';
 import { expandedItems, usesExpandedPool } from './expanded-pool.mjs';
 import { items, battleToolFor } from './catalog.mjs';
@@ -66,9 +66,9 @@ export function evaluate(cards, owned = [], vow = false, version = scoringVersio
   const handPlans = plans.filter(item=>item.build.timing==='hand' && item.build.reward!=='shape');
   const shapePlans = plans.filter(item=>item.build.reward==='shape');
   const expanded = usesExpandedPool(version), explain = withReceipt===true || expanded && withReceipt==='current';
-  const scoreFirst = version === bestPointsVersion;
-  const typeFirst = version === handcraftSurvivalVersion;
-  const extras = expanded ? owned.map(id=>expandedItems[id]).filter(item=>item && (item.pool !== handcraftPoolVersion || scoreFirst || typeFirst)) : [];
+  const scoreFirst = usesBestPoints(version);
+  const typeFirst = usesHandType(version);
+  const extras = expanded ? owned.map(id=>expandedItems[id]).filter(item=>item && (item.pool !== openPoolVersion || usesOpenRoutes(version)) && (item.pool !== handcraftPoolVersion || scoreFirst || typeFirst)) : [];
   const recipes = extras.filter(item=>item.recipe);
   const styles = extras.filter(item=>item.award);
   const needsReserve = styles.length || recipes.some(item => item.recipe.needsReserve);
@@ -185,6 +185,19 @@ export function evaluate(cards, owned = [], vow = false, version = scoringVersio
       lines.push([type===10 ? '五条加成上限' : '造牌四条加成上限',bare*2-points]);
       points = bare*2;
     }
+    if (recipe?.halfPoints) {
+      const half = Math.floor(points / 2);
+      lines.push(['三张小同花 · 半分', half - points]);
+      points = half;
+    }
+    if (seat?.declaredType === type) {
+      const bonus = Math.floor(points / 4);
+      if (bonus) {
+        points += bonus;
+        lines.push(['先报牌型 · 加 25%',bonus]);
+        triggered.add('guild-callHand');
+      }
+    }
     const rounded = !Number.isInteger(points);
     if (rounded) {
       const whole = Math.floor(points);
@@ -211,7 +224,7 @@ export function evaluate(cards, owned = [], vow = false, version = scoringVersio
         key,
         counted: used.map((c) => c.id),
         points,
-        damage: handDamage(type,version),
+        damage: recipe?.damage ?? handDamage(type,version),
         label: suitedFive ? '同花五条' : handTypes[type],
         lines,
         ...(explain ? {receipt: {
@@ -311,9 +324,9 @@ export function evaluate(cards, owned = [], vow = false, version = scoringVersio
       const facts=patternFacts(group);
       for (const item of available) {
         const rule=item.recipe;
-        const match = rule.test(facts, back);
+        const match = rule.test(facts, back, seat);
         if (match) {
-          const interpretation = rule.adjust?.(facts) || {};
+          const interpretation = rule.adjust?.(facts) || (typeof match === 'object' ? match : {});
           const source = match.rankSource ? [item.id, match.rankSource] : [item.id];
           candidate(interpretation.type ?? rule.type, group, [...facts.ranks].reverse(), false, source, interpretation);
         }
@@ -331,11 +344,12 @@ export function bestSelection(
   scoreOnly = false,
   seat = null,
 ) {
-  const playable = hand.filter((c) => c.id !== guard);
+  const mark=seat?.expansionMark;
+  const playable = hand.filter((c) => c.id !== guard && (mark?.kind!=='lockCard' || mark.card!==c.id));
   const keep = usesExpandedPool(version) && items.includes('guild-keep') && seat?.carryMark;
   const possible = keep && playable.length > 1 ? playable.filter(c => c.id !== keep || !canCarry(c)) : playable;
   let top = null;
-  for (let n = 1; n <= Math.min(5, possible.length); n++) {
+  for (let n = 1; n <= Math.min(mark?.kind==='fourLimit'?4:5, possible.length); n++) {
     for (const group of combinations(possible, n)) {
       const e = evaluate(group, items, vow, version, seat, false),
         ids = group.map((c) => c.id);

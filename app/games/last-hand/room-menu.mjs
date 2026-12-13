@@ -33,7 +33,7 @@ export function showRoomTools({ room, view, mode, online, account }) {
   if (room) {
     const player = room.selfRole === 'player', host = room.selfId === room.hostId;
     let actions = '';
-    if (host && room.phase === 'waiting') actions += button('调整时长', 'editTimers');
+    if (host && room.phase === 'waiting') actions += button('牌桌设置', 'editTimers');
     if (room.phase === 'waiting' && !host && (player || room.players.length < options.seats))
       actions += button(player ? '转为观众' : '入座', player ? 'beSpectator' : 'bePlayer');
     if (player && room.phase === 'playing') {

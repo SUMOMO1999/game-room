@@ -15,6 +15,7 @@ export const phaseMs = {
   ...Object.fromEntries(Object.entries(decisionTimer).map(([name, key]) => [name, timerFields[key].initial * 1000])),
   award: awardTiming(null).duration,
   reveal: 9000,
+  skillChoice: 12000,
   hit: 8000,
   finish: 0,
 };

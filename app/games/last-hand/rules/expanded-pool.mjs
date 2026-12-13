@@ -1,3 +1,10 @@
+import { choicePoolVersion, choiceRows } from './expansion-items.mjs';
+import { openExamples } from './open-examples.mjs';
+import { openHandRows } from './open-hands.mjs';
+import { openWorkshopRows } from './open-workshop.mjs';
+import { openMarketRows } from './open-market.mjs';
+import { openLedgerRows } from './open-ledgers.mjs';
+import { openPoolVersion } from './handcraft.mjs';
 import { trickRows } from './auction-tricks.mjs';
 import { pressureRows } from './auction-pressure.mjs';
 import { handcraftRows, handcraftPoolVersion, usesHandcraft } from './handcraft.mjs';
@@ -55,9 +62,13 @@ function register(row, pool) {
   const timing=tool ? (battle?'发动后仅本战。':'用后消耗。') :
     row.workshop || row.marketAction || row.tactic==='active'?'每战一次。':'';
   const stacking=row.award?'高牌至葫芦有效，和其他构筑加分取最高。':'';
-  expandedItems[id]={...row,id,pool,extra:Boolean(row.pressure || row.trick) || optional.has(row.key),category,icon:row.icon || icon,glyph,
+  expandedItems[id]={...row,id,pool,example:row.example || openExamples[row.key],extra:Boolean(row.pressure || row.trick) || optional.has(row.key),category,icon:row.icon || icon,glyph,
     aim:battle?'self':row.aim || 'score',...(battle?{duration:'battle'}:{}),
     short:row.hint || hints[row.key],desc:timing+row.short+stacking};
 }
 for (const row of [...patternRows, ...workshopRows, ...styleRows, ...marketRows, ...survivalRows]) register(row, expandedPoolVersion);
 for (const row of [...handcraftRows, ...pressureRows, ...trickRows]) register(row, handcraftPoolVersion);
+
+for (const row of [...openHandRows, ...openWorkshopRows, ...openMarketRows, ...openLedgerRows]) register(row, openPoolVersion);
+
+for (const row of choiceRows) register(row, choicePoolVersion);

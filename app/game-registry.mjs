@@ -10,6 +10,7 @@ import { expansionTwoMode } from './games/hyakki-trading/expansion-two-mode.mjs'
 import { adapter as lastHandAdapter } from '../server/games/last-hand/adapter.mjs';
 import { lastHandEnabled } from './games/last-hand-availability.mjs';
 import { createParksAdapter } from '../server/games/parks/adapter.mjs';
+import { partyAdapters } from '../server/games/party/adapter.mjs';
 import { requireAdapter } from '../server/games/adapter-contract.mjs';
 
 export function createGameRegistry(adapters, { creationTypes } = {}) {
@@ -54,8 +55,8 @@ const merchant = createHyakkiAdapter({
   tradeRoutesExchange: readsExpansionTwo,
   allowNewTradeRoutes: expansionTwoMode === 'enabled',
 });
-export const defaultGameRegistry = createGameRegistry([createRummikubAdapter(), createArmyFlipAdapter(), createFlyingChessAdapter(), createDrawAndGuessAdapter(), createPoker414Adapter(), merchant, createParksAdapter(), lastHandAdapter],
-  { creationTypes: ['rummikub', 'army-flip', 'flying-chess', 'draw-and-guess', ...(lastHandEnabled ? ['last-hand'] : [])] });
+export const defaultGameRegistry = createGameRegistry([createRummikubAdapter(), createArmyFlipAdapter(), createFlyingChessAdapter(), createDrawAndGuessAdapter(), createPoker414Adapter(), merchant, createParksAdapter(), lastHandAdapter, ...partyAdapters],
+  { creationTypes: ['rummikub', 'army-flip', 'flying-chess', 'draw-and-guess', ...(lastHandEnabled ? ['last-hand'] : []), ...partyAdapters.map(p=>p.gameType)] });
 // Historical exports and default game remain available to existing callers.
 export const normalizeGameType = defaultGameRegistry.normalizeGameType;
 export const gameInfo = defaultGameRegistry.gameInfo;

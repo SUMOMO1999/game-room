@@ -48,6 +48,7 @@ export async function prepareProduction(env = process.env) {
     // or validate the initialized store until those atomic commits finish.
     await runtime.rooms.ready;
     await runtime.wordbankReady;
+    await runtime.relayReady;
     await runtime.canvases?.ready;
     // Recheck the compatible initialized state without replacing the original
     // read-only report for an existing database.

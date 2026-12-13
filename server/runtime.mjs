@@ -3,6 +3,8 @@ import { SessionService } from './session-service.mjs';
 import { createDurableRoomStore } from './durable-rooms.mjs';
 import { createRoomChat } from './chat.mjs';
 import { createRoomPreview } from './room-preview.mjs';
+import { prepareRelay } from './games/party/relay-content.mjs';
+import { createRelayWordbank } from './content/relay-wordbank.mjs';
 import { createDrawAndGuessWordbank } from './content/draw-and-guess-wordbank.mjs';
 import { createDrawingContentAssembly } from './games/draw-and-guess/content-assembly.mjs';
 import { createCanvasService } from './games/draw-and-guess/canvas-service.mjs';
@@ -25,7 +27,9 @@ export function createRuntime(settings, options = {}) {
   }
   const drawingEnabled = options.drawingEnabled ?? settings.drawingEnabled ?? false;
   const baseGameRegistry = options.gameRegistry ?? defaultGameRegistry;
-  const enabledTypes = [...(settings.poker414Enabled ? ['poker414-2'] : []), ...(settings.hyakkiEnabled ? ['hyakki-trading'] : []), ...(settings.parksEnabled ? ['parks'] : [])];
+  // PARKS stays registered for saved rooms and history. Older deployment
+  // environments may still set its former opening flag.
+  const enabledTypes = [...(settings.poker414Enabled ? ['poker414-2'] : []), ...(settings.hyakkiEnabled ? ['hyakki-trading'] : [])];
   const gameRegistry = options.roomOptions?.gameRegistry ?? (enabledTypes.length
     ? createGameRegistry(baseGameRegistry.knownTypes().map(type => baseGameRegistry.gameAdapter(type)),
       { creationTypes: [...new Set([...baseGameRegistry.creationTypes(), ...enabledTypes])] })
@@ -46,10 +50,18 @@ export function createRuntime(settings, options = {}) {
   // Keep the promise rejected for requests, but prevent a transient startup
   // storage failure from becoming an unhandled rejection or opening the gate.
   wordbankReady.catch(() => {});
+  const relayBanks = gameRegistry.knownTypes().includes('sketch-relay') ? createRelayWordbank({storage, now:options.now}) : null;
+  const relayReady = relayBanks ? relayBanks.ensureSeed() : Promise.resolve();
+  relayReady.catch(() => {});
   const contentAssembly = createDrawingContentAssembly({ wordbanks, ready: wordbankReady, enabled: drawingEnabled, now: options.now });
-  rooms = options.rooms || createDurableRoomStore({storage, now:options.now, scores, ...contentAssembly, ...options.roomOptions, gameRegistry, transitionPreparers});
+  const prepareRelayAction = prepareRelay({bank:relayBanks, ready:relayReady, random:options.roomOptions?.serverRandomInt});
+  const prepareAction = (room, userKey, input, context) => room.gameType === 'sketch-relay'
+    ? prepareRelayAction(room,userKey,input)
+    : contentAssembly.prepareAction(room,userKey,input,context);
+  rooms = options.rooms || createDurableRoomStore({storage, now:options.now, scores, prepareRoom:contentAssembly.prepareRoom,
+    prepareAction, ...options.roomOptions, gameRegistry, transitionPreparers});
   const chat = options.chat || createRoomChat({storage, rooms, now:options.now, ...options.chatOptions});
   const preview = options.preview || createRoomPreview({now:options.now,...options.previewOptions});
   const canvases = options.canvases || (drawingEnabled ? createCanvasService({ storage, rooms, now: options.now, ...options.canvasOptions }) : null);
-  return {settings,storage,sessions,rooms,chat,preview,wordbanks,wordbankReady,canvases,drawingEnabled,identityRuntime,scores,gameRegistry,poker414Enabled,hyakkiEnabled,parksEnabled,hyakkiEvents};
+  return {settings,storage,sessions,rooms,chat,preview,wordbanks,wordbankReady,relayBanks,relayReady,canvases,drawingEnabled,identityRuntime,scores,gameRegistry,poker414Enabled,hyakkiEnabled,parksEnabled,hyakkiEvents};
 }

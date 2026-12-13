@@ -1,4 +1,5 @@
-import { usesHandcraft } from './rules/handcraft.mjs';
+import { choiceEnabled } from './rules/expansion.mjs';
+import { usesHandcraft, usesOpenRoutes } from './rules/handcraft.mjs';
 import {usesExpandedPool} from './rules/expanded-pool.mjs';
 import { doubleCoinPointsVersion, usesLongStreetTiers, usesRouteRules, usesBuildRules } from './rules/catalog.mjs';
 import { newMatch, applyMove, step, dueAt, viewFor, settings } from './rules/match.mjs';
@@ -6,7 +7,7 @@ import { battlesPerChapter } from './rules/table.mjs';
 import { opponent } from './rules/opponent.mjs';
 import { unique } from './widgets.mjs';
 const me = 'local-player';
-const practiceSlots = ['practice-handcraft','practice-guild-pool','practice-long-street', 'practice-double-coins', 'practice-route-pool', 'practice-build-pool', 'practice-points-v4', 'practice-points-v3', 'practice-points-v2', 'practice-points-v1', 'practice'];
+const practiceSlots = ['practice-choices','practice-open-routes','practice-handcraft','practice-guild-pool','practice-long-street', 'practice-double-coins', 'practice-route-pool', 'practice-build-pool', 'practice-points-v4', 'practice-points-v3', 'practice-points-v2', 'practice-points-v1', 'practice'];
 let openPromise;
 function database() {
   return (openPromise ??= new Promise((ok, fail) => {
@@ -32,7 +33,7 @@ async function change(f, replace = false) {
         const next = f(reads.find((read) => read.result)?.result || null);
         if (next?.save) {
           const game = next.save.game;
-          const slot = usesHandcraft(game.scoringVersion) ? 'practice-handcraft' : usesExpandedPool(game.scoringVersion) ? 'practice-guild-pool' : usesLongStreetTiers(game.scoringVersion) ? 'practice-long-street' :
+          const slot = choiceEnabled(game) ? 'practice-choices' : usesOpenRoutes(game.scoringVersion) ? 'practice-open-routes' : usesHandcraft(game.scoringVersion) ? 'practice-handcraft' : usesExpandedPool(game.scoringVersion) ? 'practice-guild-pool' : usesLongStreetTiers(game.scoringVersion) ? 'practice-long-street' :
             game.scoringVersion === doubleCoinPointsVersion ? 'practice-double-coins' :
             usesRouteRules(game.scoringVersion) ? 'practice-route-pool' :
             usesBuildRules(game.scoringVersion) ? 'practice-build-pool' :
@@ -136,7 +137,7 @@ export async function practiceTick(match, fast) {
     if (!r || r.game.matchId !== match) return { value: null };
     if (r.game.status !== 'playing') return { value: projection(r) };
     advanceClock(r);
-    const botDue = r.game.botAt <= r.game.deadline && dueAt(r.game) === r.game.botAt;
+    const botDue = dueAt(r.game) === r.game.botAt;
     if (fast && botDue) r.game.botAt = Math.min(r.clock, r.game.botAt);
     if (r.clock >= dueAt(r.game)) {
       const result = step(r.game, r.clock, opponent);

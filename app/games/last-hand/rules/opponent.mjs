@@ -1,3 +1,5 @@
+import { blocksBlind, lockedCard, mutedSkill } from './expansion.mjs';
+import { matchesOrder } from './open-market.mjs';
 import { canMatchNeighbor, familyOf, helpsFormHand, routePoolVersion } from './route-items.mjs';
 import { items } from './catalog.mjs';
 import { bestSelection } from './poker.mjs';
@@ -36,11 +38,11 @@ function forBuild(v, p) {
     bestSelection(hand, effects, p.vow, p.guard, v.scoringVersion || 1,v.scoreOnly,{...p,hand});
   const current = () => (bestBefore ??= score(p.hand, active));
   const cards = p.hand,
-    targets = p.waxed?.length ? cards.filter(c=>!p.waxed.includes(c.id)) : cards,
+    targets = p.waxed?.length ? cards.filter(c=>!p.waxed.includes(c.id) && !lockedCard(p,c.id)) : cards.filter(c=>!lockedCard(p,c.id)),
     low = [...targets].sort((a, b) => a.rank - b.rank)[0],
     fav = [...targets].sort((a, b) => b.rank - a.rank)[0];
   for (const itemId of new Set([...p.relics, ...p.tools])) {
-    if (remaining(p, itemId) <= 0) continue;
+    if (remaining(p, itemId) <= 0 || mutedSkill(p,itemId)) continue;
     const item = items[itemId],
       id = item.effect || itemId;
     const aim = (card, extra = {}) =>
@@ -197,11 +199,92 @@ function forBuild(v, p) {
   }
   return choices[0] || { type: 'submit', ids: current().ids };
 }
+function chooseExpansion(v,rand) {
+  const p=v.own, opts=v.choices || [];
+  const get=key=>opts.find(option=>option.key===key);
+  const move=(key,values={})=>({type:'choiceSkill',key,...values});
+  const low=cards=>[...cards].sort((a,b)=>a.rank-b.rank)[0];
+  const focus=[...v.players].sort((a,b)=>b.score-a.score);
+  const target=option=>focus.find(seat=>option.seats.includes(seat.id))?.id;
+  if (v.phase==='skillChoice') {
+    if (get('startThree')) return move('startThree');
+    if (get('discardStart')) {
+      const dropped=[...p.hand].sort((a,b)=>{
+        const fit=c=>p.hand.filter(other=>other!==c).reduce((sum,other)=>
+          sum+Number(c.rank===other.rank)*32+Number(c.suit===other.suit)*13+Number(Math.abs(c.rank-other.rank)<=3)*6,c.rank);
+        return fit(a)-fit(b);
+      })[0];
+      return move('discardStart',{card:dropped.id});
+    }
+    if (get('callHand')) {
+      const [a,b]=p.hand;
+      return move('callHand',{rank:a.rank===b.rank?6:a.suit===b.suit?5:4});
+    }
+    if (get('scoreFloor')) return move('scoreFloor');
+    if (get('silverGuard')) return move('silverGuard');
+    if (get('coverFriend') && p.hp>=4 && rand<.5) return move('coverFriend');
+    if (get('silverLot') && rand<.35) return move('silverLot',{card:[...get('silverLot').cards].at(-1).id});
+    const trade=get('tradeDown');
+    if (trade) {
+      for (const out of trade.cards) {
+        const keep=p.hand.filter(c=>c.id!==out.id);
+        const better=trade.market.find(c=>c.rank<out.rank && potential(keep,p,c)>potential(keep,p,out)+15);
+        if (better) return move('tradeDown',{card:out.id,second:better.id});
+      }
+    }
+    const bid=get('publicBid');
+    if (bid && rand<.55) {
+      const silver=Math.min(bid.max,6);
+      const good=bid.market.filter(c=>meetsToll(v.pressure,c.id,v.self,silver,0))
+        .sort((a,b)=>potential(p.hand,p,b)-potential(p.hand,p,a))[0];
+      if (good) return move('publicBid',{card:good.id,silver});
+    }
+    const lock=get('lockCard');
+    if (lock && rand<.45) return move('lockCard',{card:lock.cards.at(-1).id});
+    const limit=get('fourLimit');
+    if (limit && rand<.48) return move('fourLimit',{target:target(limit)});
+    return move('skip');
+  }
+  if (v.phase==='auction') {
+    if (p.sample) return {type:'seal',kind:p.silver>=2 && potential(p.hand,p,p.sample)>p.sample.rank+35?'blind':'pass'};
+    if (get('releaseMark')) return move('releaseMark');
+    if (get('lookFirst') && v.batch>=2 && rand<.48) return move('lookFirst');
+    const mute=get('muteSkill');
+    if (mute && rand<.31) {
+      const id=target(mute);
+      return {type:'seal',kind:'pass',item:'guild-muteSkill',target:id,skill:mute.skills[id][0]};
+    }
+    const blind=get('noBlind');
+    if (blind && rand<.44) return {type:'seal',kind:'pass',item:'guild-noBlind',target:target(blind)};
+    if (get('skipForSilver') && v.batch===2 && rand<.56) return {type:'seal',kind:'pass',item:'guild-skipForSilver'};
+    const pledge=get('cardBid');
+    if (pledge && rand<.45) {
+      const out=low(pledge.cards), keep=p.hand.filter(c=>c.id!==out.id);
+      const want=pledge.market.find(c=>potential(keep,p,c)>potential(keep,p,out)+25);
+      if (want) return {type:'seal',kind:'bid',item:'guild-cardBid',card:want.id,offer:out.id,silver:Math.min(3,p.silver+p.bank)};
+    }
+  }
+  if (v.phase==='build') {
+    if (get('releaseMark')) return move('releaseMark');
+    if (get('payRelease') && (p.expansionMark.kind==='fourLimit'||p.silver>9)) return move('payRelease');
+    const salvage=get('salvage');
+    if (salvage && rand<.65) for (const out of salvage.cards) {
+      const keep=p.hand.filter(c=>c.id!==out.id);
+      const want=salvage.market.find(c=>potential(keep,p,c)>potential(keep,p,out)+40);
+      if(want) return move('salvage',{card:out.id,second:want.id});
+    }
+  }
+  return null;
+}
 import { botEvent } from './interactions.mjs';
 function chooseMove(v, { timeout = false } = {}) {
   const p = v.own,
     self = v.players.find((x) => x.id === v.self),
     rand = variation(v);
+  if (v.skillChoice || v.choices?.length || p.sample) {
+    const expansion=chooseExpansion(v,rand);
+    if (expansion) return expansion;
+  }
   if (v.phase === 'interact') return botEvent(v, rand);
   if (v.phase === 'growth') {
     if (v.growth.canLedger) return { type: 'ledger' };
@@ -252,7 +335,7 @@ function chooseMove(v, { timeout = false } = {}) {
     const card = lots[0].c.id,
       need = lots.length > 1 ? lots[0].score - lots[1].score : 0,
       total = p.silver + p.bank;
-    if (rand < 0.14 && p.silver >= 2)
+    if (rand < 0.14 && p.silver >= 2 && !blocksBlind(v,p))
       return { type: 'seal', kind: 'blind', item: p.tools.includes('peek') ? 'peek' : null };
     if (rand < (self.style === '稳健' ? 0.36 : 0.21) || (!total && !p.gold))
       return {
@@ -261,7 +344,7 @@ function chooseMove(v, { timeout = false } = {}) {
         card,
         item: p.tools.includes('reserve') ? 'reserve' : null,
       };
-    const gold = p.gold > 0 && ((need > 70 && rand > 0.5) || total === 0) ? 1 : 0;
+    const gold = p.gold > 0 && !v.silverLots?.includes(card) && ((need > 70 && rand > 0.5) || total === 0) ? 1 : 0;
     const silver = Math.min(
       total,
       Math.max(
@@ -276,7 +359,7 @@ function chooseMove(v, { timeout = false } = {}) {
     if (!meetsToll(v.pressure,card,v.self,silver,gold)) {
       if (total>=3) price=3;
       else {
-        const other=lots.find(lot=>meetsToll(v.pressure,lot.c.id,v.self,silver,gold));
+        const other=lots.find(lot=>(!gold || !v.silverLots?.includes(lot.c.id)) && meetsToll(v.pressure,lot.c.id,v.self,silver,gold));
         if (!other) return {type:'seal',kind:'pass'};
         targetCard=other.c.id;
       }
@@ -320,6 +403,7 @@ function chooseMove(v, { timeout = false } = {}) {
 }
 export function opponent(v,options) {
   const move=chooseMove(v,options),p=v.own;
+  if (p.sample) return move;
   if (move.type!=='seal' || move.item || v.itemPoolVersion<6) return move;
   for(const id of [...p.relics,...p.tools]) {
     const item=items[id];
@@ -327,17 +411,19 @@ export function opponent(v,options) {
     if (item.pressure && v.batch>=4) continue;
     const draft={...move,silver:move.silver||0,gold:move.gold||0};
     if (item.trick) {
-      const targets=v.players.filter(t=>trickTarget(item.key,p,t,v.scoreOnly,v.batch));
+      const targets=v.players.filter(t=>(item.key!=='scoreLien' || !t.expansionMark && !t.wasMarked) && trickTarget(item.key,p,t,v.scoreOnly,v.batch));
       if (!targets.length) continue;
       draft.target=targets.sort((a,b)=>b.score-a.score)[0].id;
       if (item.key==='blindSwap') {
         const keep=bestSelection(p.hand,battleRelics(p),p.vow,p.guard,v.scoringVersion,v.scoreOnly,p).counted;
-        draft.offer=[...p.hand].sort((a,b)=>Number(keep.includes(a.id))-Number(keep.includes(b.id)) || a.rank-b.rank)[0].id;
+        draft.offer=p.hand.filter(c=>!lockedCard(p,c.id)).sort((a,b)=>Number(keep.includes(a.id))-Number(keep.includes(b.id)) || a.rank-b.rank)[0]?.id;
+        if (!draft.offer) continue;
       }
     }
     if(item.key==='suitFan') draft.card=v.market.find(c=>p.hand.some(x=>x.suit===c.suit))?.id || v.market[0].id;
     if(item.key==='backupBid') draft.fallback=v.market.find(c=>c.id!==move.card)?.id;
     if(item.key==='silversmith' && p.silver+p.bank>=8) {draft.silver=8;draft.gold=0;}
+    if (item.shop?.channel==='rebate' && (!draft.silver || !matchesOrder(item,v.market.find(c=>c.id===draft.card),p.hand))) continue;
     if(marketAllowed(item.key,draft.kind,p,v.market,draft)) return {...draft,item:id};
   }
   return move;

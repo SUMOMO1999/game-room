@@ -151,3 +151,34 @@ export function routeHouse(groups, owned) {
   }
   return null;
 }
+
+// Weighted sampling is private. A repeat remains possible for another player, even in the same draft.
+export function openOffers(mix, held, seen, tableSeen, tier, roll) {
+  const heldTags=new Set(held.flatMap(x=>[familyOf(x),...(x.routeTags || [])]).filter(Boolean));
+  const openings=new Set(held.map(x=>x.opening).filter(Boolean));
+  const ranked=mix.map(item=>{
+    const own=seen[item.id] || 0, table=tableSeen[item.id] || 0;
+    const weight=1 / ((1+own*4)*(1+Math.min(3,table)*0.75));
+    return {item, key:-Math.log(Math.max(roll(),1e-10))/weight};
+  }).sort((a,b)=>(tier ? Math.abs(a.item.tier-tier)-Math.abs(b.item.tier-tier) : 0) || a.key-b.key).map(x=>x.item);
+  const choices=[];
+  const different=item=>!choices.some(c=>c.id===item.id || c.opening && c.opening===item.opening);
+  const candidates=ranked.filter(x=>!openings.has(x.opening));
+  const add=test=>{
+    const pick=candidates.find(x=>different(x) && test(x));
+    if (pick) choices.push(pick);
+    return !!pick;
+  };
+  const fits=x=>heldTags.has(familyOf(x)) || x.routeTags?.some(t=>heldTags.has(t));
+  const easy=x=>helpsFormHand(x) && !x.key?.startsWith('delivery-') && !x.key?.startsWith('lining-');
+  // An edit-heavy seat needs an actual scoring pattern to spend those edits on.
+  const hasEditor=held.some(x=>x.workshop || ['morph','tweak','duplicate','chameleon','hunter','walker'].includes(x.id));
+  const hasFlexiblePattern=held.some(x=>x.recipe && !['tripod','twins','missingSuit'].includes(x.key));
+  const wantsPattern=hasEditor && !hasFlexiblePattern;
+  if (!(wantsPattern && add(x=>x.recipe && x.exampleKey==='stitch' && fits(x))) &&
+      !add(x=>easy(x) && fits(x))) add(easy);
+  if (!add(x=>easy(x) && familyOf(x)!==familyOf(choices[0] || {}) && !fits(x)))
+    add(x=>helpsFormHand(x) && familyOf(x)!==familyOf(choices[0] || {}));
+  add(()=>true);
+  return [...new Set([...choices,...ranked])].slice(0,3).map(x=>x.id);
+}

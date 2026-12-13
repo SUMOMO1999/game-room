@@ -38,9 +38,9 @@ listen($('p414-practice-reload'), 'click', task(async () => {
 listen(hint, 'click', () => {
   if (!snapshot?.game || !snapshot.active) return;
   const suggestion = choosePoker414BotAction(snapshot.game, PRACTICE_SELF, { now: snapshot.logicalNow });
-  if (suggestion?.type === 'play') { ui.selectCards(suggestion.cardIds); ui.feedback('已选出一组可出的牌；确认后点「出牌」。'); }
+  if (suggestion?.type === 'play') { ui.selectCards(suggestion.cardIds); ui.feedback('已选好，点「出牌」打出'); }
   else if (suggestion?.type === 'hook' || suggestion?.type === 'fork') ui.feedback(`现在可以${suggestion.type === 'hook' ? '勾' : '叉'}，点击对应按钮即可。`);
-  else ui.feedback(snapshot.game.turnPlayerId !== PRACTICE_SELF ? '还没轮到你；留意随时出现的勾叉机会。' : '没有能压过的牌，可以点「不出」。');
+  else ui.feedback(snapshot.game.turnPlayerId !== PRACTICE_SELF ? '还没轮到你；留意随时出现的勾叉机会。' : '压不过，点「不出」');
 });
 async function action(type, fields) {
   if (type === 'rematch') { openRestart(); return; }
@@ -93,7 +93,7 @@ function applySnapshot(next) {
   }
   if (!next.storageAvailable || next.conflict || next.requiresRestart) ui.feedback(next.storageNote);
   else if (previous?.game?.revision !== next.game?.revision || previous?.active !== next.active || !previous) {
-    ui.feedback(next.active ? '本机保存 · 不计正式积分 · 电脑只看自己的手牌与公牌' : '练习已暂停，回来后继续。');
+    ui.feedback(next.active ? '本机保存 · 不计正式积分' : '练习已暂停，回来后继续。');
   }
   if (previous && previous.matchId === next.matchId && next.active && !document.hidden) {
     for (const cue of poker414Cues(previous.game, next.game, PRACTICE_SELF)) ui.audio.play(cue);

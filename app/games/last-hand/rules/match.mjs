@@ -1,8 +1,11 @@
-import { handcraftPoolVersion, handcraftSurvivalVersion } from './handcraft.mjs';
-import { routeOffers, routePoolVersion } from './route-items.mjs';
+import { choicePoolVersion } from './expansion-items.mjs';
+import { choiceEnabled, resetExpansion, tryExpansionWindow, expansionView, handleExpansion, settleScoreFloorRanks } from './expansion.mjs';
+import { random } from './table.mjs';
+import { handcraftPoolVersion, bestPointsVersion, handcraftSurvivalVersion, openPoolVersion } from './handcraft.mjs';
+import { routeOffers, openOffers, routePoolVersion } from './route-items.mjs';
 import { buildPoolVersion } from './build-items.mjs';
 import { startBuildBattle } from './build-rewards.mjs';
-import { items, arenas, cast, scoringVersion, inItemPool, worksInMode, usesBuildRules, usesLongStreetTiers } from './catalog.mjs';
+import { items, arenas, cast, inItemPool, worksInMode, usesBuildRules, usesLongStreetTiers } from './catalog.mjs';
 import {
   version,
   shuffle,
@@ -80,8 +83,8 @@ export function newMatch(members, options) {
   const cfg = settings(options.settings, options.previousHealth),
     g = {
       ruleVersion: version,
-      itemPoolVersion: handcraftPoolVersion,
-      scoringVersion: cfg.mode === 'score' ? scoringVersion : handcraftSurvivalVersion,
+      itemPoolVersion: cfg.expansion ? choicePoolVersion : handcraftPoolVersion,
+      scoringVersion: cfg.mode === 'score' ? bestPointsVersion : handcraftSurvivalVersion,
       interactionVersion: 1,
       chapterVersion: 2,
       ...(cfg.mode === 'score' ? { scoreOnly: true, interactionPointsVersion: 2, handPointsTotal: 0 } : {}),
@@ -187,6 +190,28 @@ function growthPool(g, kind, order) {
       : kind === 'tool' && g.itemPoolVersion >= 3
         ? order.length + Number(g.chapterVersion >= 2)
         : order.length + 2;
+  if (g.itemPoolVersion >= openPoolVersion && kind==='relic' && order.length===1) {
+    const seat=person(g,order[0]);
+    const seen=seat.offeredSkills ??= {};
+    const totals={};
+    for (const player of g.players) for (const [id,count] of Object.entries(player.offeredSkills || {}))
+      totals[id]=(totals[id] || 0)+count;
+    const stage=Math.min(3,1+chapterIndex(g));
+    const tier=g.settings.tiers==='mixed'?0:g.settings.tiers==='rising'?stage:4-stage;
+    const held=seat.relics.map(id=>items[id]);
+    if (choiceEnabled(g)) {
+      const novel=mix.filter(item=>item.expansionChoice).sort((a,b)=>
+        (seen[a.id] || 0)-(seen[b.id] || 0) || (totals[a.id] || 0)-(totals[b.id] || 0));
+      const familiar=mix.filter(item=>!item.expansionChoice);
+      const offers=openOffers(familiar,held,seen,totals,tier,()=>random(g));
+      if (novel.length && random(g)<.66) offers[2]=novel[0].id;
+      for (const id of offers) seen[id]=(seen[id] || 0)+1;
+      return offers;
+    }
+    const offers=openOffers(mix,held,seen,totals,tier,()=>random(g));
+    for (const id of offers) seen[id]=(seen[id] || 0)+1;
+    return offers;
+  }
   if (g.itemPoolVersion >= routePoolVersion && kind === 'relic' && order.length === 1) {
     return routeOffers(mix, person(g, order[0]).relics.map(id => items[id]));
   }
@@ -333,6 +358,7 @@ function grow(g, p, m, now) {
 }
 function beginBattle(g, now) {
   delete g.battleEndHp;
+  resetExpansion(g);
   g.batch = 0;
   g.deck = deck(g);
   const kept=new Map();
@@ -367,7 +393,41 @@ function beginBattle(g, now) {
     }
     p.hand = [kept.get(p.id) || draw(g), draw(g)];
   }
-  openAuction(g, now);
+  if (!tryExpansionWindow(g,now,'start')) openFirstAuction(g,now);
+}
+function startAuctionRound(g,now) {
+  openAuction(g,now);
+  tryExpansionWindow(g,now,'preAuction');
+}
+function openFirstAuction(g,now) {
+  if (!tryExpansionWindow(g,now,'declare')) startAuctionRound(g,now);
+}
+function completeExpansionWindow(g,now) {
+  const window=g.skillChoice;
+  delete g.skillChoice;
+  switch (window.kind) {
+    case 'start': openFirstAuction(g,now); break;
+    case 'declare': startAuctionRound(g,now); break;
+    case 'preAuction':
+      phase(g,'auction',now);
+      g.ready=active(g).filter(p=>p.pending).map(p=>p.id);
+      if (!currentActors(g).length) resolveAuction(g,now);
+      break;
+    case 'postAuction': startAuctionRound(g,now); break;
+    case 'scoreFloor':
+      settleScoreFloorRanks(g);
+      afterReveal(g,now);
+      break;
+    case 'defense': attack(g,person(g,window.attacker),window.target,now,window); break;
+  }
+}
+function startAttack(g,p,target,now) {
+  if (choiceEnabled(g) && active(g).some(seat=>seat.relics.includes('guild-coverFriend') || seat.relics.includes('guild-silverGuard'))) {
+    const preview=structuredClone(g);
+    attack(preview,person(preview,p.id),target,now);
+    if (preview.hit.actual>0 && tryExpansionWindow(g,now,'defense',{attacker:p.id,target,remaining:preview.hit.actual})) return;
+  }
+  attack(g,p,target,now);
 }
 function afterBattle(g, now) {
   const events = g.lastInteraction?.battle === g.battle ? g.lastInteraction.results : [];
@@ -419,7 +479,9 @@ function afterInteractions(g, now) {
 }
 function transition(g, now) {
   if (g.phase === 'award') {
-    if (g.batch < 4) openAuction(g, now);
+    if (g.batch < 4) {
+      if (!tryExpansionWindow(g,now,'postAuction')) startAuctionRound(g,now);
+    }
     else {
       for (const p of active(g))
         p.beforeBuild = {
@@ -434,14 +496,18 @@ function transition(g, now) {
       phase(g, 'build', now);
     }
   } else if (g.phase === 'reveal') {
-    if (g.interactionVersion === 1 && g.showdown.length >= 2) startInteractions(g, now);
-    else afterInteractions(g, now);
+    if (!g.scoreOnly || !tryExpansionWindow(g,now,'scoreFloor')) afterReveal(g,now);
   } else if (g.phase === 'interact') {
     if (advanceEvent(g, now)) afterInteractions(g, now);
   } else if (g.phase === 'hit') afterBattle(g, now);
 }
+function afterReveal(g,now) {
+  if (g.interactionVersion === 1 && g.showdown.length>=2) startInteractions(g,now);
+  else afterInteractions(g,now);
+}
 export function currentActors(g) {
   if (g.status !== 'playing') return [];
+  if (g.phase==='skillChoice') return [...g.skillChoice.order];
   if (g.phase === 'growth')
     return g.growth.seatOffers ? [...g.growth.order] : g.growth.order.slice(0, 1);
   if (g.phase === 'auction')
@@ -467,10 +533,42 @@ function visibleShowdown(rows, viewer, hit) {
     return { ...row, backup: row.backup.filter((c) => c.id !== guardId), hiddenGuard: true };
   });
 }
+// Only the player who revealed a third card gets a new selection window.
+export function seatDeadline(g, id) {
+  if (g.skillChoice?.kind !== 'start') return g.deadline;
+  return g.deadline + (person(g, id)?.startPickOffsetMs ?? 0);
+}
+
+function visibleDeadline(g, id) {
+  const window = g.skillChoice;
+  if (window?.kind !== 'start' || window.order.includes(id)) return seatDeadline(g, id);
+  return Math.max(g.deadline, ...window.order.map(actor => seatDeadline(g, actor)));
+}
+
+// Auction settlement runs once, before all private two-card choices finish.
+// Do not publish this batch's receipts or bonus cards while those choices are open.
+// Each lot and reward contributes one trailing entry in resolveAuction.
+export function priorAuctionLog(log, award) {
+  const pending = (award?.lots.length || 0) + (award?.rewards?.length || 0);
+  return pending ? log.slice(0, -pending) : log;
+}
+
+// A seat paid to skip its card has a receipt too. Never hide a card that
+// was already in that player's hand.
+export function hasIncomingCard(award, id, hand) {
+  const row = award?.received?.find(entry => entry.id === id);
+  return !!hand?.length && !!row && (row.blind === true ||
+    (row.card != null && row.card === hand.at(-1).id));
+}
+
 export function viewFor(g, id) {
   const me = person(g, id),
     privateGrowth = g.growth?.kind === 'private' && g.growth.owner !== id;
   const stock = g.itemPoolVersion || 1;
+  const choosing = g.phase === 'peek';
+  const participant = p => choosing && g.award?.received.some(row => row.id === p.id);
+  const hasIncoming = p => choosing && !p.two && hasIncomingCard(g.award, p.id, p.hand);
+  const hand = me && hasIncoming(me) ? me.hand.slice(0, -1) : me?.hand;
   const ownExtra =
     g.growth?.seatExtras?.[id] ||
     (g.growth?.personal && g.growth.personal.id === id ? g.growth.personal.item : null);
@@ -492,16 +590,17 @@ export function viewFor(g, id) {
     phase: g.phase,
     battle: g.battle,
     batch: g.batch,
-    deadline: g.deadline,
+    deadline: visibleDeadline(g, id),
     phaseDuration: g.phaseDuration,
     matchDeadline: g.matchDeadline ?? null,
     self: id,
     actors: currentActors(g),
     ready: [...g.ready],
     market: g.market,
+    ...expansionView(g,me),
     ...(g.pressure ? {pressure:g.pressure} : {}),
-    award: g.phase === 'award' || g.phase === 'peek' ? g.award : null,
-    showdown: ['reveal', 'interact', 'attack', 'hit', 'finish'].includes(g.phase)
+    award: g.phase === 'award' || g.skillChoice?.kind==='postAuction' ? g.award : null,
+    showdown: ['reveal', 'interact', 'attack', 'hit', 'finish'].includes(g.phase) || ['defense','scoreFloor'].includes(g.skillChoice?.kind)
       ? visibleShowdown(g.showdown, id, g.hit)
       : [],
     hit: g.hit,
@@ -548,7 +647,9 @@ export function viewFor(g, id) {
         score: p.score,
         out: p.out,
         sitting: p.sit === g.battle,
-        handCount: snap?.handCount ?? p.hand.length,
+        handCount: snap?.handCount ?? (p.hand.length - Number(hasIncoming(p))),
+        ...(p.expansionMark ? {expansionMark:p.expansionMark} : {}),
+        ...(p.wasMarked ? {wasMarked:true} : {}),
         ...(p.swapped ? {swapped:true} : {}),
         ...(p.scoreLien ? {scoreLien:p.scoreLien} : {}),
         relics: snap?.relics ?? p.relics,
@@ -560,8 +661,10 @@ export function viewFor(g, id) {
       ? {
           id: me.id,
           revision: me.revision,
-          hand: me.hand,
-          ...(me.waxed ? {waxed:me.waxed} : {}),
+          hand,
+          ...(choiceEnabled(g) ? {sample:me.sample,spy:me.spy,declaredType:me.declaredType,
+            expansionMark:me.expansionMark} : {}),
+          ...(me.waxed ? {waxed:choosing ? me.waxed.filter(id => hand.some(c => c.id === id)) : me.waxed} : {}),
           ...(me.swapped ? {swapped:true,exchange:me.exchange} : {}),
           ...(me.scoreLien ? {scoreLien:me.scoreLien} : {}),
           replacementsAvailable: g.deck.length + g.discard.filter((c) => !c.copy).length > 0,
@@ -579,7 +682,7 @@ export function viewFor(g, id) {
           echo: me.echo,
           pending: me.pending,
           peek: me.two,
-          ...(usesBuildRules(g.scoringVersion) ? {draftTrace:me.draftTrace,draftPosition:me.draftPosition} : {}),
+          ...(usesBuildRules(g.scoringVersion) ? {draftTrace:participant(me) ? me.draftTrace?.slice(0, -1) : me.draftTrace,draftPosition:me.draftPosition} : {}),
           hp: me.hp,
           maxHp: me.maxHp,
           eventAttack: me.eventAttack || 0,
@@ -592,9 +695,9 @@ export function viewFor(g, id) {
     lastBattle: g.lastBattle
       ? { ...g.lastBattle, showdown: visibleShowdown(g.lastBattle.showdown, id, g.lastBattle.hit) }
       : null,
-    lastAward: g.lastAward || null,
+    lastAward: choosing ? null : g.lastAward || null,
     result: g.result,
-    log: g.log.slice(-55),
+    log: (choosing ? priorAuctionLog(g.log, g.award) : g.log).slice(-55),
   };
 }
 function doMove(g, p, m, now) {
@@ -620,7 +723,10 @@ function doMove(g, p, m, now) {
     return;
   }
   demand(currentActors(g).includes(p.id), '当前无需这席行动');
-  if (g.phase === 'growth' && ['pick', 'light', 'ledger'].includes(m.type)) grow(g, p, m, now);
+  if (m.type==='choiceSkill') {
+    handleExpansion(g,p,m,now,seal);
+    if (g.skillChoice && !g.skillChoice.order.length) completeExpansionWindow(g,now);
+  } else if (g.phase === 'growth' && ['pick', 'light', 'ledger'].includes(m.type)) grow(g, p, m, now);
   else if (g.phase === 'interact') moveEvent(g, p, m, now);
   else if (g.phase === 'auction' && m.type === 'seal') {
     seal(g, p, m);
@@ -630,7 +736,7 @@ function doMove(g, p, m, now) {
   else if (g.phase === 'build' && m.type === 'submit') {
     submit(g, p, m);
     if (currentActors(g).length === 0) reveal(g, now);
-  } else if (g.phase === 'attack' && m.type === 'attack') attack(g, p, m.target, now);
+  } else if (g.phase === 'attack' && m.type === 'attack') startAttack(g,p,m.target,now);
   else throw new Error('这一步不能这样操作');
   p.revision++;
   g.seq++;
@@ -640,7 +746,7 @@ export function applyMove(g, id, a, now) {
   if (!p || g.status !== 'playing') return { ok: false, error: '本局已结束或该席不存在' };
   if (a.matchId !== g.matchId || p.revision !== a.seatRevision)
     return { ok: false, code: 'SEAT_CHANGED', error: '桌面有了新变化' };
-  if (now >= g.deadline) return { ok: false, error: '本阶段时间已到' };
+  if (now >= seatDeadline(g, id)) return { ok: false, error: '本阶段时间已到' };
   const next = structuredClone(g);
   try {
     doMove(next, person(next, id), a.move, now);
@@ -652,13 +758,16 @@ export function applyMove(g, id, a, now) {
 export function dueAt(g) {
   if (g.status !== 'playing') return null;
   const ids = currentActors(g);
-  return ids.some((id) => person(g, id).bot) ? Math.min(g.botAt, g.deadline) : g.deadline;
+  if (!ids.length) return g.deadline;
+  return Math.min(...ids.map(id => {
+    const end = seatDeadline(g, id);
+    return person(g, id).bot ? Math.min(g.botAt, end) : end;
+  }));
 }
 export function step(g, now, policy) {
   if (g.status !== 'playing' || now < dueAt(g)) return { ok: true, changed: false };
   const next = structuredClone(g),
-    epoch = g.epoch,
-    timeout = now >= g.deadline;
+    epoch = g.epoch;
   if (g.phase === 'growth' && g.lastBattle && g.matchDeadline != null && now >= g.matchDeadline) {
     next.battle = g.lastBattle.battle;
     next.growth = null;
@@ -674,9 +783,11 @@ export function step(g, now, policy) {
     for (const id of actors) {
       if (next.epoch !== epoch) break;
       const p = person(next, id);
-      if (!p.bot && !timeout) continue;
+      const timeout = now >= seatDeadline(next, id);
+      if (!timeout && (!p.bot || now < next.botAt)) continue;
       let m;
-      if (!p.bot && next.phase === 'auction') {
+      if (next.phase==='skillChoice' && timeout) m={type:'choiceSkill',key:'skip'};
+      else if (!p.bot && next.phase === 'auction') {
         p.autoPass = true;
         m = { type: 'seal', kind: 'pass' };
       } else if (timeout && next.phase === 'peek') m = { type: 'peek', card: p.two[0].id };
@@ -688,6 +799,7 @@ export function step(g, now, policy) {
       else m = policy(viewFor(next, id), { timeout, auto: true });
       doMove(next, p, m, now);
     }
-  next.botAt = now + (next.settings.fast ? 50 : 680);
+  if (next.epoch !== epoch || now >= next.botAt)
+    next.botAt = now + (next.settings.fast ? 50 : 680);
   return { ok: true, state: next };
 }

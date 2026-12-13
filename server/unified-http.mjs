@@ -1,5 +1,9 @@
 import {supportsRoomVoice,roomVoicePages} from '../app/platform/room-voice-policy.mjs';
 import http from 'node:http';
+import {createHash} from 'node:crypto';
+import {gunzipSync} from 'node:zlib';
+import {accountSave} from './type-help-save.mjs';
+import {readFile} from 'node:fs/promises';
 import { createNonameHttp } from './noname-http.mjs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -16,7 +20,7 @@ import { createRoomPreview } from './room-preview.mjs';
 import { makeEntries, resolveEntry, bindEntry, entryPath } from './entry-context.mjs';
 import { createIdentityCheckContext, bindIdentityCheckContext, unbindIdentityCheckContext } from './identity-check-context.mjs';
 import { prepareCurrentRoomOutput } from './room-output-fence.mjs';
-import { publicAssetPaths } from './public-assets.mjs';
+import { assetHeaders, publicAssetPaths } from './public-assets.mjs';
 import { createPublicAssetResponse } from './public-asset-response.mjs';
 import { createWordbankHttp } from './content/wordbank-http.mjs';
 import { createCanvasHttp } from './games/draw-and-guess/canvas-http.mjs';
@@ -29,6 +33,17 @@ import { createHyakkiEventHttp } from './games/hyakki-trading/event-http.mjs';
 
 const root = fileURLToPath(new URL('../app/', import.meta.url));
 const files = new Set(publicAssetPaths());
+// Private edition and reader ship in the same immutable release. The tag
+// describes the decompressed bytes that the reader actually verifies.
+let edition;
+async function privateEdition() {
+  if (!edition) {
+    const bytes = await readFile(new URL('./private/type-help.html.gz',import.meta.url));
+    const digest = createHash('sha256').update(gunzipSync(bytes,{maxOutputLength:4_000_000})).digest('hex');
+    edition = {bytes, tag:'W/"'+digest+'"'};
+  }
+  return edition;
+}
 const mime = {'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.js':'text/javascript; charset=utf-8','.webmanifest':'application/manifest+json; charset=utf-8','.png':'image/png','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2','.jpg':'image/jpeg','.glb':'model/gltf-binary','.json':'application/json; charset=utf-8','.txt':'text/plain; charset=utf-8','.md':'text/plain; charset=utf-8'};
 const baseHeaders = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' data:; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"};
 const reauthHref='https://agora.sumomoli.com/#account';
@@ -79,6 +94,7 @@ async function readJson(req, maxBytes = 32768) {
   try {const value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));if(!value || typeof value!=='object' || Array.isArray(value)) throw new Error();return value;}
   catch {throw new RoomError(400,'INVALID_JSON','请求内容不是有效的 JSON 对象。');}
 }
+const parksEntries = new Set(['/parks.html','/parks-practice.html','/parks-tutorial.html','/parks-catalog.html']);
 export function createUnifiedServer(options) {
   const runtime=options.sessions && options.rooms ? options : createRuntime(options.settings,options);
   const {settings,sessions,rooms,storage,chat,wordbanks,wordbankReady,canvases,drawingEnabled=false,poker414Enabled=false,hyakkiEnabled=false,parksEnabled=false}=runtime;
@@ -115,6 +131,8 @@ export function createUnifiedServer(options) {
     for(const [name,value] of Object.entries(extra)) headers[name.toLowerCase()]=value;
     res.writeHead(status,headers);res.end(body===null?undefined:JSON.stringify(body));
   }
+  const relayRoute = runtime.relayBanks && createWordbankHttp({ sessions,rooms,wordbanks:runtime.relayBanks,
+    ready:runtime.relayReady, limit,reply,readJson:req=>readJson(req,65536) });
   const wordbankRoute = wordbanks && drawingEnabled ? createWordbankHttp({sessions,rooms,wordbanks,ready:wordbankReady,limit,reply,readJson:req=>readJson(req,65536)}) : null;
   const canvasRoute = canvases && drawingEnabled ? createCanvasHttp({sessions,rooms,canvases,limit,reply,readJson}) : null;
   const noname=options.nonameRuntime ? createNonameHttp({...options.nonameRuntime,sessions,voice,limit,readJson,reply}) : null;
@@ -414,11 +432,37 @@ export function createUnifiedServer(options) {
         if(identityContext) { await sessions.assertCurrent(session,{context:identityContext,guards});identityContext.assert(); }
       };
       if(noname && url.pathname.startsWith('/api/noname/') && await noname.route({req,res,url,webRequest,entry,fence}))return;
+      if(relayRoute && url.pathname.startsWith('/api/relay/')) {
+        const bankUrl = new URL(url);
+        bankUrl.pathname = '/api/' + url.pathname.slice('/api/relay/'.length);
+        if(await wait(() => relayRoute({req,res,url:bankUrl,webRequest}))) return;
+      }
       if(wordbankRoute && await wait(() => wordbankRoute({req,res,url,webRequest}))) return;
       if(hyakkiEventRoute && await wait(() => hyakkiEventRoute({req,res,url,webRequest}))) return;
       if(/^\/api\/rooms\/[^/]+\/scores(?:\/|$)/.test(url.pathname)) {
         scoresRoute ??= createGameScoresHttp({ sessions, rooms, scores: runtime.scores || createGameScores({ storage, now: storage.now }), limit, reply });
         if(await wait(() => scoresRoute({req,res,url,webRequest}))) return;
+      }
+      if (url.pathname === '/api/type-help/save' || url.pathname === '/api/outpost/save') {
+        return await accountSave({req,res,webRequest,sessions,storage,reply,readJson,fence},url.pathname === '/api/outpost/save');
+      }
+      if (url.pathname === '/api/type-help/edition') {
+        if (req.method !== 'GET') return reply(res,405,null,{Allow:'GET'});
+        if (!requestCookie(webRequest,entry.cookieName)) return reply(res,404,null);
+        const session = await sessions.authorize(webRequest,{fresh:true,touch:false});
+        const {bytes,tag} = await privateEdition();
+        await fence(session);
+        const headers = {...security,'Cache-Control':'private, no-store',Vary:'Cookie',ETag:tag};
+        if (req.headers['if-none-match'] === tag) {
+          res.writeHead(304,headers);
+          res.end();
+          return;
+        }
+        res.writeHead(200,{...headers,'Content-Type':'application/octet-stream','Content-Encoding':'gzip',
+          'Content-Length':bytes.length,
+          'Content-Disposition':'attachment','X-Content-Type-Options':'nosniff'});
+        res.end(bytes);
+        return;
       }
       if(url.pathname==='/api/entry-status') {
         if(req.method!=='GET') return reply(res,405,{error:'请使用 GET。'},{Allow:'GET'});
@@ -550,7 +594,17 @@ export function createUnifiedServer(options) {
       }
       if(url.pathname.startsWith('/api/')) return reply(res,404,{error:'接口不存在。'});
       if(!['GET','HEAD'].includes(req.method)) return reply(res,405,{error:'请求方法不支持。'},{Allow:'GET, HEAD'});
-      const filename=url.pathname==='/'?'index.html':url.pathname==='/words'?'words.html':url.pathname.slice(1);if(!files.has(filename)) return reply(res,404,{error:'页面不存在。'});
+      if (!parksEnabled) {
+        if (parksEntries.has(url.pathname)) return reply(res,302,null,{Location:entryPath(entry)});
+        if (/^\/(?:games|assets)\/parks\//.test(url.pathname)) return reply(res,410,{error:'国家公园已下架。'});
+      }
+      // The live document must stay outside the legacy practice worker's scope.
+      // Resolve only the table and its relative art. Module URLs, the public
+      // allow-list, voice permissions and both mounts keep their original owners.
+      let filename=url.pathname==='/'?'index.html':url.pathname==='/words'?'words.html':url.pathname.slice(1);
+      if (/^games\/last-hand-live\/(?:index\.html$|assets\/[\w/-]+\.(?:webp|png|svg|glb)$)/.test(filename))
+        filename=filename.replace('games/last-hand-live/', 'games/last-hand/');
+      if(!files.has(filename)) return reply(res,404,{error:'页面不存在。'});
 
       let pageSecurity=voice&&roomVoicePages.includes(filename)?{...security,'Content-Security-Policy':security['Content-Security-Policy'].replace("connect-src 'self';","connect-src 'self' "+entry.origin.replace(/^http/,'ws')+entryPath(entry,'/voice/')+';')}:security;
       if(filename==='games/last-hand/index.html') {
@@ -563,7 +617,7 @@ export function createUnifiedServer(options) {
       // These public engine files are named by their build hashes. Reopening a table can reuse
       // them; mutable entry modules, room snapshots and account replies follow their existing policy.
       const pinnedMerchantAsset = /^games\/hyakki-trading\/table\/engine\/(?:[A-Z0-9]{8}\.mjs|images\/[A-Z0-9]{8}\.(?:png|jpg|gif|svg|webp))$/.test(filename);
-      const headers = {...pageSecurity, 'Content-Type':mime[path.extname(filename)]};
+      const headers = {...assetHeaders(filename, pageSecurity), 'Content-Type':mime[path.extname(filename)]};
       if (pinnedMerchantAsset) headers['Cache-Control'] = 'private, max-age=31536000, immutable';
       return await sendAsset(req,res,filename,headers);
     } catch(error) {

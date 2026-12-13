@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#101c1c">
+<meta name="description" content="荒原哨站：自动战斗、随机强化、元素流派。守住荒原上的最后一道防线。">
+<title>荒原哨站 · 塔防肉鸽挂机</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="stylesheet" href="./games/outpost/station.css">
+<script type="module" src="./games/outpost/play.mjs"></script>
+</head>
+<body>
+<section id="entry" class="panel" role="status">
+   <h1>荒原哨站</h1><p id="entry-text">正在读取进度…</p>
+   <div id="entry-actions"></div><a href="./">返回棋牌室</a>
+ </section>
+ <dialog id="saves" class="panel"><h2 id="save-label">战斗存档</h2><div id="save-list"></div></dialog>
+ <div class="app" id="outpost" hidden>
+  <header class="masthead">
+    <span class="brand"><span data-icon="outpost"></span><span>荒原哨站<small>WASTELAND OUTPOST</small></span></span>
+   <button class="connection" id="progress" aria-label="查看存档"><span id="sync"></span><span id="prepared">准备中</span></button>
+   <a id="home" href="./" title="返回棋牌室" aria-label="返回棋牌室"><svg viewBox="0 0 24 24" height="20" width="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 11 12 3 21 11v9h-6v-6H9v6H3Z"/></svg></a>
+    <button class="icon-button" id="help-button" aria-label="打开操作指南" title="操作指南"><span data-icon="help"></span></button>
+  </header>
+  <main class="stage">
+    <aside class="briefing">
+      <div class="eyebrow">SECTOR 07 / FRONTIER</div>
+      <h2>荒原之上，<br>仍有微光。</h2>
+      <p>一座哨塔。一片无人区。<br>在无尽来袭中，建立你的防线。</p>
+      <div class="sector-map" aria-hidden="true"><svg viewBox="0 0 220 150"><path class="map-terrain" d="M0 92 24 67 44 78 62 47 87 62 110 32 134 51 157 24 189 50 220 38M0 119 28 93 52 107 77 78 103 93 132 65 160 88 184 68 220 79M0 143 25 131 49 143 83 112 115 132 148 109 180 122 220 108"/><circle cx="116" cy="83" r="32"/><circle cx="116" cy="83" r="18"/><path d="M116 34V65M116 101V130M68 83H98M134 83H165"/><path class="map-core" d="m116 74 9 5v10l-9 5-9-5V79Z"/><text x="12" y="18">07—24' N</text><text x="168" y="142">ZONE / 07</text></svg></div>
+      <div class="briefing-rule"></div>
+      <div class="eyebrow">MISSION PROTOCOL</div>
+      <ol class="protocol"><li><span>01</span><div>坚守防线<small>哨塔自动锁定并攻击敌人</small></div></li><li><span>02</span><div>选择强化<small>每次升级，三选一卡牌</small></div></li><li><span>03</span><div>构筑流派<small>组合弹幕、元素与生存能力</small></div></li></ol>
+      <div class="briefing-footer"><span class="tiny-cross">+</span> 守到最后一刻。</div>
+    </aside>
+    <section class="game-shell" aria-label="荒原哨站游戏">
+      <div class="frame-caption"><span><i></i> FRONTIER DEFENSE</span><span>OUTPOST — 07</span></div>
+      <div class="arena" id="arena">
+        <canvas id="gameCanvas" aria-label="荒原防御战场，可用 WASD 或方向键微调炮塔位置" tabindex="0"></canvas>
+        <div class="hud" id="hud" hidden>
+          <div class="hud-top"><div class="wave-heading"><span class="eyebrow">当前波次</span><strong><span id="wave-value">01</span><small> / 无尽防御</small></strong></div><div class="combat-state"><i></i><span id="combat-status">自动战斗</span></div><button class="icon-button" id="pause-button" aria-label="暂停战斗"><span data-icon="pause"></span></button></div>
+          <div class="health-row"><span data-icon="shield"></span><span>装甲完整度</span><strong id="hp-value">150 / 150</strong></div>
+          <div class="health-track"><div id="hp-fill"></div></div>
+          <div class="experience-row"><span id="level-value">LV. 01</span><div class="experience-track"><div id="xp-fill"></div></div><span id="xp-value">0 / 10</span></div>
+          <div class="mini-stats"><span id="battle-attack">火力 15</span><span id="battle-speed">攻速 1.30/s</span><span id="battle-crit">暴击 5%</span></div>
+        </div>
+        <div class="battle-message" id="battle-message" hidden></div>
+        <div class="combat-dock" id="combat-dock" hidden><span id="element-badge"><i></i> 标准弹药</span><span><span data-icon="crosshair"></span><b id="kills-value">0</b> 击杀</span><span id="time-value">00:00</span></div>
+        <section class="overlay title-screen" id="title-screen" aria-labelledby="game-title">
+          <div class="title-copy"><div class="eyebrow"><span class="tiny-cross">+</span> ROGUELIKE · AUTO DEFENSE</div><h1 id="game-title">最后一道<br><em>防线。</em></h1><p>让哨塔开火，让每一次选择改变战局。</p></div>
+          <div class="title-tower-label"><span></span> MK.01 / 哨卫炮塔 <span></span></div>
+          <div class="title-actions"><div class="feature-tags"><span>自动战斗</span><i></i><span>随机强化</span><i></i><span>无限构筑</span></div><button class="primary-button" id="start-button"><span data-icon="play"></span> 部署哨塔 <span class="button-arrow">↗</span></button><p class="key-hint">点击部署或按 <kbd>Enter</kbd> 开始</p></div>
+          <div class="title-bottom"><span>荒原哨站 / 塔防肉鸽挂机</span><span>EST. 2086</span></div>
+        </section>
+        <section class="overlay modal-screen" id="upgrade-screen" role="dialog" aria-modal="true" aria-labelledby="upgrade-title" hidden>
+          <div class="modal-heading"><div class="eyebrow">SYSTEM UPGRADE / <span id="upgrade-level">02</span></div><h2 id="upgrade-title">选择你的强化</h2><p>元素只留最新一种。分裂和弹射也只能选一种。</p></div>
+          <div class="card-grid" id="card-grid"></div>
+          <div class="modal-footnote"><span data-icon="pause"></span> 战斗已暂停 <span>·</span> 点击卡牌或按 <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> 选择</div>
+        </section>
+        <section class="overlay modal-screen pause-screen" id="pause-screen" role="dialog" aria-modal="true" aria-labelledby="pause-title" hidden><div class="pause-content"><div class="modal-symbol" data-icon="pause"></div><div class="eyebrow">TACTICAL PAUSE</div><h2 id="pause-title">防线暂歇</h2><p><span id="resume-label">按下继续，守住防线。</span></p><button class="primary-button" id="resume-button"><span data-icon="play"></span> 继续战斗</button><p class="key-hint">按 <kbd>Space</kbd> 继续</p></div></section>
+        <section class="overlay modal-screen end-screen" id="end-screen" role="dialog" aria-modal="true" aria-labelledby="end-title" hidden><div class="end-content"><div class="modal-symbol" data-icon="outpost"></div><div class="eyebrow">SIGNAL LOST / MISSION REPORT</div><h2 id="end-title">防线虽失，<br>意志未熄。</h2><p>每一次坚守，都让下一次更远。</p><div class="end-stats"><div><strong id="end-wave">01</strong><span>抵达波次</span></div><div><strong id="end-kills">0</strong><span>消灭敌人</span></div><div><strong id="end-time">00:00</strong><span>坚守时间</span></div></div><div class="end-level" id="end-level">炮塔等级 LV. 01</div><button class="primary-button" id="restart-button"><span data-icon="restart"></span> 再次部署 <span class="button-arrow">↗</span></button></div></section>
+        <section class="overlay modal-screen help-screen" id="help-screen" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden><div class="help-content"><button class="icon-button close-help" id="close-help-button" aria-label="关闭操作指南"><span data-icon="close"></span></button><div class="eyebrow">FIELD MANUAL / 07</div><h2 id="help-title">哨站操作手册</h2><p>炮塔会自动瞄准射程内最近的敌人。击杀获取经验，升级后选择一张强化卡牌。</p><dl><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / 方向键</dt><dd>微调炮塔位置</dd><dt><kbd>Space</kbd> / 暂停按钮</dt><dd>暂停或继续战斗</dd><dt><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> / 点击卡牌</dt><dd>选择升级强化</dd><dt>手机 / 平板</dt><dd>拖动战场可微调哨塔。点顶部存档查看进度。</dd></dl><div class="help-elements"><span data-icon="fire"></span> 灼烧 <span data-icon="ice"></span> 减速 <span data-icon="lightning"></span> 连锁 <span data-icon="poison"></span> 毒爆</div><button class="primary-button" id="help-done-button">明白，守住防线 <span class="button-arrow">↗</span></button></div></section>
+        <div class="reward-toast" id="reward-toast" role="status" hidden></div>
+      </div>
+      <div class="frame-footer"><span><span data-icon="crosshair"></span> 自动索敌 · 自由构筑</span><span>拖动或 WASD 微调 <i> / </i> SPACE 暂停</span></div>
+    </section>
+    <aside class="telemetry">
+      <div class="eyebrow">TOWER TELEMETRY</div><h2>哨卫 / MK.01</h2><div class="telemetry-status"><i></i><span id="telemetry-status">等待部署</span></div>
+      <div class="stat-list"><div><span data-icon="bullet"></span><span>火力输出</span><strong id="attack-value">15</strong></div><div><span data-icon="speed"></span><span>射击频率</span><strong><span id="speed-value">1.30</span><small> /s</small></strong></div><div><span data-icon="crosshair"></span><span>暴击概率</span><strong id="crit-value">5%</strong></div><div><span data-icon="range"></span><span>索敌范围</span><strong id="range-value">240</strong></div></div>
+      <div class="loadout-heading"><span class="eyebrow">ACTIVE MODULES</span><span id="module-count">00</span></div><div class="loadout" id="loadout"><span class="empty-loadout">暂无强化模块<br><small>升级后装配第一张卡牌</small></span></div>
+      <div class="enemy-legend"><div class="eyebrow">THREAT SIGNATURES</div><div><i class="enemy-dot normal"></i> 游荡者 <span>标准</span></div><div><i class="enemy-dot fast"></i> 疾行兽 <span>高速</span></div><div><i class="enemy-dot tank"></i> 重甲虫 <span>装甲</span></div><div><i class="enemy-dot boss"></i> 荒原领主 <span>首领</span></div></div>
+      <p class="telemetry-note">不要等待完美的构筑。<br>让荒原记住你的选择。</p>
+    </aside>
+  </main>
+  
+</div>
+</body></html>

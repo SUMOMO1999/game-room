@@ -39,6 +39,12 @@ export function picture(role, i = 0) {
   return expansionAsset(role?.artPath || '/assets/hyakki/v2/' + ['c01', 'c03', 'm04', 'c10', 'c09', 'm06'][i % 6] + '.webp');
 }
 
+// The table never displays a full-size portrait. Details still use picture().
+function portrait(role, index) {
+  const url = picture(role, index);
+  return url.replace(/\/assets\/hyakki\/(?:expansion-one\/illustrations|night-illustrations|v2)\/((?:e2)?r\d{2}|c01|c03|m04|c10|c09|m06)\.webp$/, '/assets/hyakki/table/$1.webp');
+}
+
 export function makeSeats(ids) {
   for (const seat of game.players) seat.remove();
   for (const node of [ui.me, ui.mebg]) node?.remove();
@@ -75,7 +81,7 @@ export function makeSeats(ids) {
 
 export function paintSeat(seat, player, name, index, config, actor) {
   const role = player?.roleId && getRole(player.roleId, config);
-  seat.node.avatar.style.backgroundImage = 'url("' + picture(role, index) + '")';
+  seat.node.avatar.style.backgroundImage = 'url("' + portrait(role, index) + '")';
   seat.node.name.textContent = role?.name ?? name;
   seat.node.nameol.textContent = role ? name : '';
   seat.node.count.textContent = player?.handCount ?? player?.hand?.length ?? '·';
@@ -294,7 +300,9 @@ export function makeChoice(item, parent, activate) {
     const role = item.role;
     node.classList.add('m-role-choice');
     const art = tag('img', 'm-role-art');
-    art.src = picture(role);
+    art.fetchPriority = 'high';
+    art.addEventListener('error', () => { art.src = picture(role); }, {once:true});
+    art.src = portrait(role);
     art.alt = '';
     node.append(art);
     node.append(tag('strong', 'm-role-name', role.name), tag('small', 'm-role-ability', role.compactText));

@@ -4,8 +4,8 @@ export const NIGHT_MARKET_BACKGROUND_KEY = 'game-room:hyakki-table-background:v1
 export const NIGHT_MARKET_DEFAULT_BACKGROUND = 'rain';
 export const NIGHT_MARKET_BACKGROUNDS = Object.freeze([
   Object.freeze({ id: 'original', name: '灯下夜市', file: 'hyakki-night-market.webp' }),
-  Object.freeze({ id: 'lantern', name: '暖灯明木', file: 'hyakki-night-market-lantern.png' }),
-  Object.freeze({ id: 'rain', name: '雨后青灯', file: 'hyakki-night-market-rain.png' }),
+  Object.freeze({ id: 'lantern', name: '暖灯明木', file: 'hyakki/table/lantern.webp' }),
+  Object.freeze({ id: 'rain', name: '雨后青灯', file: 'hyakki/table/rain.webp' }),
 ]);
 const background = id => NIGHT_MARKET_BACKGROUNDS.find(item => item.id === id)
   ?? NIGHT_MARKET_BACKGROUNDS.find(item => item.id === NIGHT_MARKET_DEFAULT_BACKGROUND);
@@ -97,6 +97,7 @@ export function mountNightMarketBackground({ root, settingsDialog } = {}) {
       if (persist) save('original'); updateStatus();
     }
     pending = { image, load: loaded, error: failed };
+    image.fetchPriority = persist ? 'auto' : 'low';
     image.addEventListener('load', loaded); image.addEventListener('error', failed); image.src = imageURL(item);
     if (image.complete) image.naturalWidth > 0 ? loaded() : failed();
   }

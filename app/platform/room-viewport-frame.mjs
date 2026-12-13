@@ -10,6 +10,17 @@ export function measureRoomViewport(window,document) {
   const field=document.activeElement;
   const editing=!!field?.matches?.('input,textarea,select,[contenteditable="true"]')
     && !field?.matches?.('input[type="checkbox"],input[type="radio"],input[type="range"],input[type="button"],input[type="submit"]');
+  // A former landscape canvas can temporarily inflate innerWidth and the
+  // visual viewport together. Recover only when the viewport is exactly
+  // auto-fitted to the smaller layout. Preserve real zoom and keyboard crops.
+  const root=document.documentElement;
+  if (!editing && snapshot?.scale < 1 && root?.clientWidth > 0 && root.clientHeight > 0
+      && width > root.clientWidth + 2 && Math.abs(snapshot.width - width) <= 2
+      && Math.abs(snapshot.width * snapshot.scale - root.clientWidth) <= 2
+      && Math.abs(snapshot.height * snapshot.scale - root.clientHeight) <= 2) {
+    const frame=gameViewport({width:root.clientWidth,height:root.clientHeight});
+    return {...frame,keyboard:false,layoutWidth:frame.width,layoutHeight:frame.height};
+  }
   const normal=!snapshot||Math.abs((snapshot.scale??1)-1)<=.025;
   let usable=snapshot;
   if(normal&&snapshot)usable=Math.abs(snapshot.width-width)<=2?{...snapshot,height:Math.min(height,snapshot.height)}:null;
@@ -37,7 +48,10 @@ function mountSizeContext(window,document) {
     if(!supported)return;
     root.setAttribute('data-room-viewport','');
     root.style.setProperty('container-type','size');root.style.setProperty('container-name','room-viewport');
-    root.style.setProperty('width',frame.layoutWidth+'px');root.style.setProperty('height',frame.layoutHeight+'px');
+    // Do not leave a landscape-sized root overflowing while rotation settles.
+    // Chromium can shrink the entire page to fit it before the next sample.
+    root.style.setProperty('width',`min(100%, ${frame.layoutWidth}px)`);
+    root.style.setProperty('height',frame.layoutHeight+'px');
     root.style.setProperty('--room-vw',frame.layoutWidth/100+'px');root.style.setProperty('--room-vh',frame.layoutHeight/100+'px');
   },destroy(){
     for(const [key,value,priority]of saved){if(value)root.style.setProperty(key,value,priority);else root.style.removeProperty(key);}

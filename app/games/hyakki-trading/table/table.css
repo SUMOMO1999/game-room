@@ -78,7 +78,7 @@ body {
   color: var(--m-text);
   background:
     linear-gradient(180deg, #16211ddc 0%, #16231c35 24%, #21180c42 66%, #151b17ca 100%),
-    var(--nm-background-image, url('../../../assets/hyakki-night-market.webp')) center 45% / cover no-repeat;
+    var(--nm-background-image, url('../../../assets/hyakki/table/rain.webp')) center 45% / cover no-repeat;
   font-family: var(--m-ui-font);
 }
 #window.merchant-window [role='button'],
@@ -2210,5 +2210,16 @@ body,
   body:has(.m-room-toolbar .room-voice-compact-join) #window.merchant-friends #system
     .m-turn-bar:has(.m-turn-steps:not([hidden])) {
     width: calc(100vw - var(--m-room-tools, 224px) - 12px);
+  }
+}
+
+/* No hand exists while choosing a merchant. Use its space for all three roles. */
+@media (orientation: landscape) and (max-height: 420px) {
+  #window.merchant-window #arena:has(> .merchant-dialog[data-kind='opening']:not([hidden])) {
+    --m-controls-bottom: max(env(safe-area-inset-bottom), calc(50% - 125px), 6px);
+  }
+  #window.merchant-window #arena > .merchant-dialog[data-kind='opening']:not([hidden]) {
+    top: 42px !important;
+    bottom: calc(var(--m-controls-bottom) + 42px) !important;
   }
 }

@@ -1,6 +1,10 @@
 import { registerMerchantTable } from './mount.mjs';
 
 const root = document.getElementById('hyakki-digital-root');
+// Warm the independent rules/UI graph during native startup. The entry
+// module still waits until the renderer or its fallback has been chosen.
+void import('../game-ui.mjs').catch(() => {});
+if (root.dataset.entry === 'practice') void import('../practice-engine.mjs').catch(() => {});
 const styles = Array.from(document.querySelectorAll('link[data-arena-style]'));
 try {
   const [{ openArena }, { mountMerchantDesk }] = await Promise.all([import('./native.mjs'), import('./merchant-arena.mjs')]);

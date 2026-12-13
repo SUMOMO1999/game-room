@@ -5,6 +5,24 @@ const business = new Set(['play', 'pass', 'hook', 'fork']);
 const common = new Set(['ready', 'start', 'rematch', 'set-role', 'transferHost']);
 const matchId = view => view?.matchId ?? view?.lastMatchResult?.matchId ?? null;
 
+// Exactly one room revision per newly ready peer. A changed seat, cancelling
+// ready or any intervening action requires a fresh decision from this player.
+export function onlyPeersReadied(before, after) {
+  if (!before?.roomId || after?.roomId !== before.roomId || before.phase !== 'waiting' || after.phase !== 'waiting'
+      || before.selfRole !== 'player' || after.selfRole !== 'player' || before.selfId !== after.selfId
+      || before.hostId !== after.hostId || matchId(before) !== matchId(after)
+      || before.players.length !== after.players.length || !before.players.some(p => p.id === before.selfId && !p.ready)) return false;
+  let joined = 0;
+  for (const [i, seat] of before.players.entries()) {
+    const next = after.players[i];
+    if (seat.id !== next.id) return false;
+    if (seat.ready === next.ready) continue;
+    if (next.id === before.selfId || next.ready !== true) return false;
+    joined++;
+  }
+  return joined > 0 && after.revision - before.revision === joined;
+}
+
 /** Owns this page's subscriptions and reply fences, never game rules or identity policy. */
 export function createPoker414RoomController({ roomCode, document, window, ui, chat, RoomClient, api,
   accountState, accountGeneration, onAccountChange, loadAccount, watchAccountLifecycle,
@@ -114,7 +132,18 @@ export function createPoker414RoomController({ roomCode, document, window, ui, c
       ...(type === 'play' ? { cardIds: [...(fields.cardIds || [])] } : {}),
       ...(['hook', 'fork'].includes(type) ? { windowId: game?.responseWindow?.id } : {}) } : fields;
     busy = true; render();
-    try { return await current.action(type, body); }
+    try {
+      if (type !== 'ready' || body.ready !== true) return await current.action(type, body);
+      // Progress is bounded by the other seats. Never replay an uncertain write.
+      for (;;) {
+        const before = view;
+        try { return await current.action(type, body); }
+        catch (error) {
+          if (error.status !== 409 || error.code !== 'REVISION_CONFLICT' || !session.current(fence)
+              || connection !== 'online' || leaving || current.pendingAction() || !onlyPeersReadied(before, view)) throw error;
+        }
+      }
+    }
     catch (error) { if (session.passive(fence) && [401, 403, 404, 503].includes(error.status)) unavailable(error); throw error; }
     finally { if (session.passive(fence)) { busy = false; render(); } }
   }

@@ -1,8 +1,10 @@
+import { choicePoolVersion } from './rules/expansion-items.mjs';
 import { requiresScoringAcknowledgement } from './rules/catalog.mjs';
-import { handcraftPoolVersion } from './rules/handcraft.mjs';
+import { handcraftPoolVersion, openPoolVersion } from './rules/handcraft.mjs';
 import {expandedPoolVersion} from './rules/expanded-pool.mjs';
 import { routePoolVersion } from './rules/route-items.mjs';
 import { unique, getObj, saveObj } from './widgets.mjs';
+import { onlyPeerReadinessChanged } from '../../room-client.mjs';
 import { request, watchSeat } from './room-bridge.mjs';
 export { request };
 
@@ -89,20 +91,16 @@ export function connectRoom(first, onView, onConnection, onChat) {
   async function setReady(ready) {
     // Other seats may ready up together. Retry only a rejected revision and
     // only while this seat is still deciding under the same table options.
-    const options = JSON.stringify(room.tableOptions);
-    const match = room.matchId;
     const seats = room.tableOptions.seats;
     for (let attempt = 0; ; attempt++) {
-      const expectedRevision = room.revision;
+      const before = room, expectedRevision = before.revision;
       try {
         return await post({ type: 'ready', ready, expectedRevision, requestId: unique() });
       } catch (e) {
         await sync();
         const self = room.players.find((p) => p.id === first.selfId);
-        if (e.code !== 'REVISION_CONFLICT' || closed || !self || room.phase !== 'waiting' ||
-            room.matchId !== match || JSON.stringify(room.tableOptions) !== options) throw e;
-        if (self.ready === ready) return;
-        if (room.revision <= expectedRevision || attempt >= seats) throw e;
+        if (e.code !== 'REVISION_CONFLICT' || closed || !self || !onlyPeerReadinessChanged(before, room) ||
+            attempt >= seats) throw e;
       }
     }
   }
@@ -126,7 +124,7 @@ export function connectRoom(first, onView, onConnection, onChat) {
     a.seatRevision = room.game.own.revision;
     a.scoringVersion = room.game.scoringVersion || 1;
     if (requiresScoringAcknowledgement(a.scoringVersion)) a.clientScoringVersion = a.scoringVersion;
-    if ([routePoolVersion,expandedPoolVersion,handcraftPoolVersion].includes(room.game.itemPoolVersion)) a.itemPoolVersion = room.game.itemPoolVersion;
+    if ([routePoolVersion,expandedPoolVersion,handcraftPoolVersion,openPoolVersion,choicePoolVersion].includes(room.game.itemPoolVersion)) a.itemPoolVersion = room.game.itemPoolVersion;
     saveObj(slot, a);
     return submitMove(a);
   }

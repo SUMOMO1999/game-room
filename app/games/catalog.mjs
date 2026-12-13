@@ -1,6 +1,7 @@
 // Browser-safe presentation metadata only. Never import a server game engine here.
 import { lastHandAssets } from './last-hand-assets.mjs';
 
+const partyFiles=['match.mjs','ink.mjs','page.mjs','play.css'].map(f=>'games/party/'+f);
 const entries = [
   { gameType: 'rummikub', name: '拉密', page: 'room.html', minPlayers: 2, maxPlayers: 7,
     createHint: '每人回合 30 分钟', availabilityFlag: null,
@@ -300,6 +301,9 @@ const entries = [
       'assets/hyakki/night-illustrations/e2t03.webp',
       'assets/hyakki/night-illustrations/order-themes.jpg',
       'hyakki.html', 'hyakki-practice.html', 'hyakki-catalog.html', 'assets/hyakki-night-market.webp', 'assets/hyakki-night-market-lantern.png', 'assets/hyakki-night-market-rain.png',
+      ...['rain','lantern','c01','c03','m04','c10','c09','m06',
+        ...Array.from({length:24},(_,i)=>'r'+String(i+1).padStart(2,'0')),
+        ...Array.from({length:6},(_,i)=>'e2r0'+(i+1))].map(id=>'assets/hyakki/table/'+id+'.webp'),
       ...['game-page.mjs', 'room-controller.mjs', 'presentation.mjs', 'game-ui.mjs', 'game-ui-model.mjs', 'game-ui.css', 'game-dialog-ui.mjs', 'battle-report-ui.mjs', 'battle-report-ui.css', 'battle-report-model.mjs', 'battle-public-metadata.mjs', 'hand-drag-ui.mjs', 'table-motion-ui.mjs',
         'table-decision-ui.mjs', 'card-draft.mjs', 'benefit-draft-ui.mjs', 'practice-page.mjs', 'practice-engine.mjs', 'practice-bot.mjs', 'expansion-two-mode.mjs', 'rules.mjs', 'model.mjs', 'effects.mjs', 'tools.mjs',
         'auction.mjs', 'decision.mjs', 'lifecycle.mjs', 'validation.mjs', 'view.mjs', 'content/definitions.mjs', 'content/manifest.mjs', 'content/player-count-profile.mjs',
@@ -313,8 +317,7 @@ const entries = [
         .map(id => `assets/hyakki/v2/${id}.webp`)] },
   { gameType:'parks',name:'国家公园',page:'parks.html',minPlayers:1,maxPlayers:5,
     createHint:'朋友徒步、Teddy同行与单人挑战',availabilityFlag:'parksEnabled',
-    practicePage:'parks-practice.html',practiceSummary:'沿步道徒步，收集资源、参观公园。初次来玩可以先上教学。',
-    practiceLinks:[{label:'从教学开始',page:'parks-tutorial.html'},{label:'官方单人',page:'parks-practice.html?mode=solo'},{label:'规则与图鉴',page:'parks-catalog.html'}],scoreKind:'score',
+    practicePage:null,scoreKind:'score',
     timeout:{action:'暂停等待本人选择',hint:'决策时间到后保留材料并暂停，由当前责任人继续选择'},
     assets:['parks.html','parks-practice.html','parks-tutorial.html','parks-catalog.html',
       ...['configuration.mjs','game-ui.mjs','game-ui.css','game-ui-model.mjs','presentation.mjs','room-controller.mjs','game-page.mjs','practice-page.mjs',
@@ -331,11 +334,34 @@ const entries = [
     practicePage:'last-hand.html', practiceSummary:'与五名对手争牌，组成牌型，在淘汰赛中留到最后。',
     scoreKind:'outcome', timeout:{action:'按房主设置结算',hint:'房主可以设置整局时长和每步思考时间。'},
     assets:lastHandAssets },
+  { gameType: 'type-help', name: 'Type Help', page: null, minPlayers: 1, maxPlayers: 1,
+    practicePage: 'type-help.html', practiceSummary: '查阅旧电脑里的证词，拼出一桩悬案的经过。',
+    createHint: null, availabilityFlag: null, scoreKind: null, timeout: null,
+    assets: ['type-help.html', 'games/type-help/reader.css', 'games/type-help/reader.mjs', 'games/type-help/cloud-save.mjs', 'games/type-help/runtime.html'] },
   { gameType: 'minesweeper', name: '扫雷', page: null, minPlayers: 1, maxPlayers: 1,
     practicePage: 'minesweeper.html', practiceSummary: '三档棋盘，首格安全，打开全部安全格。',
     createHint: null, availabilityFlag: null, scoreKind: null, timeout: null,
     assets: ['minesweeper.html', ...['board.css', 'page.mjs', 'board-input.mjs', 'rules.mjs', 'save.mjs']
       .map(file => 'games/minesweeper/' + file)] },
+  { gameType:'outpost', name:'荒原哨站', page:null, minPlayers:1, maxPlayers:1,
+    practicePage:'outpost.html', practiceSummary:'守住荒原哨塔，挑选强化，抵挡一波波来袭的敌人。',
+    createHint:null, availabilityFlag:null, scoreKind:null, timeout:null,
+    assets:['outpost.html',...['game.mjs','checkpoint.mjs','station.css','play.mjs','journal.mjs'].map(name=>'games/outpost/'+name)] },
+  {gameType:'bull',name:'牛头王',page:'bull.html',minPlayers:2,maxPlayers:10,
+    createHint:'同时选一张牌，少吃牛头',availabilityFlag:null,scoreKind:'outcome',
+    practicePage:'bull-practice.html',practiceSummary:'和电脑暗选数字，避开每排第六张。',
+    timeout:{action:'自动选牌',hint:'75 秒后打最小的牌，收牌时选牛头最少的一排'},
+    assets:['bull.html','bull-practice.html',...partyFiles]},
+  {gameType:'sketch-relay',name:'画画传话',page:'sketch-relay.html',minPlayers:4,maxPlayers:10,
+    createHint:'轮流画和猜，最后一起翻画册',availabilityFlag:null,scoreKind:'outcome',
+    practicePage:'sketch-relay-practice.html',practiceSummary:'把手机传给下一位，画一页，猜一页。',
+    timeout:{action:'本轮结束',hint:'画画到点自动交，猜图要自己交。翻册和投票各有两分钟等待时间'},
+    assets:['sketch-relay.html','sketch-relay-practice.html',...partyFiles]},
+  {gameType:'avalon',name:'阿瓦隆',page:'avalon.html',minPlayers:5,maxPlayers:10,
+    createHint:'隐藏身份，组队表决，五次任务三胜',availabilityFlag:null,scoreKind:'outcome',
+    practicePage:'avalon-practice.html',practiceSummary:'和电脑跑完五局三胜，练组队、表决和指认。',
+    timeout:{action:'限时三分钟',hint:'超时按顺序组队、反对提案、让任务成功或放弃指认'},
+    assets:['avalon.html','avalon-practice.html',...partyFiles]},
 ];
 
 function safePage(page) { return typeof page === 'string' && /^[a-z][a-z0-9-]*\.html$/.test(page); }

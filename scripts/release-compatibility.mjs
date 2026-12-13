@@ -5,7 +5,7 @@ import { NONAME_RECOVERY_SCOPES } from '../server/noname/retained-rooms.mjs';
 
 const LEGACY_SCOPES = ['game-profiles', 'room-invites', 'rooms', 'room-memberships', 'room-registry', 'room-requests'];
 const CURRENT_SCOPES = [...LEGACY_SCOPES, 'room-chat', 'game-history', 'history-index', 'wordbank-packs', 'wordbank-releases', 'wordbank-index', 'draw-canvases',
-  'game-score-ledger', 'game-score-balances', 'game-score-meta', 'hyakki-events', 'hyakki-event-meta', ...NONAME_RECOVERY_SCOPES];
+  'game-score-ledger', 'game-score-balances', 'game-score-meta', 'hyakki-events', 'hyakki-event-meta', ...NONAME_RECOVERY_SCOPES, 'type-help-saves', 'outpost-saves', 'relay-packs', 'relay-releases', 'relay-index'];
 const LEGACY = { format: 1, roomSnapshots: { read: [1], write: [1] },
   backupScopes: { read: LEGACY_SCOPES, write: LEGACY_SCOPES } };
 
@@ -16,7 +16,7 @@ const LEGACY = { format: 1, roomSnapshots: { read: [1], write: [1] },
 // Schema20 pins Rummikub friends-v5; older binaries cannot read its snapshots.
 // Schema21 pins Hyakki's player-count content; legacy snapshots stay readable.
 export const CURRENT_DATA_COMPATIBILITY = Object.freeze({ format: 1,
-  roomSnapshots: Object.freeze({ read: Object.freeze([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33]), write: Object.freeze([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33]) }),
+  roomSnapshots: Object.freeze({ read: Object.freeze([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]), write: Object.freeze([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]) }),
   backupScopes: Object.freeze({ read: Object.freeze([...CURRENT_SCOPES]), write: Object.freeze([...CURRENT_SCOPES]) }),
   // Snapshot schema1 is unchanged, but a 5000-word reader rejects a valid new
   // shared pack. Capacity is therefore part of binary activation compatibility.
@@ -46,8 +46,8 @@ function keys(value, expected, optional = []) {
   if (!object(value) || expected.some((key) => !Object.hasOwn(value, key))
       || Object.keys(value).some((key) => !expected.includes(key) && !optional.includes(key))) invalid('declaration fields');
 }
-function list(value, valid) {
-  if (!Array.isArray(value) || !value.length || value.length > 32
+function list(value, valid, limit = 32) {
+  if (!Array.isArray(value) || !value.length || value.length > limit
       || new Set(value).size !== value.length || value.some((entry) => !valid(entry))) invalid('capability list');
 }
 const includes = (read, write) => write.every((value) => read.includes(value));
@@ -57,7 +57,7 @@ export function validateDataCompatibility(value) {
   if (value.format !== 1) invalid('unsupported declaration format');
   keys(value.roomSnapshots, ['read', 'write']); keys(value.backupScopes, ['read', 'write']);
   for (const direction of ['read', 'write']) {
-    list(value.roomSnapshots[direction], (entry) => Number.isSafeInteger(entry) && entry >= 1 && entry <= 33);
+    list(value.roomSnapshots[direction], (entry) => Number.isSafeInteger(entry) && entry >= 1 && entry <= 39, 39);
     list(value.backupScopes[direction], (entry) => typeof entry === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(entry));
   }
   if (!includes(value.roomSnapshots.read, value.roomSnapshots.write)

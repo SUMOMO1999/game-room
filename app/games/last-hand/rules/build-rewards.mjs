@@ -1,4 +1,4 @@
-import { bestPointsVersion } from './handcraft.mjs';
+import { usesBestPoints } from './handcraft.mjs';
 import {expandedPointsVersion} from './expanded-pool.mjs';
 import { doubleCoinPointsVersion, longStreetPointsVersion } from './catalog.mjs';
 import { buildItems, matchesBuildItem } from './build-items.mjs';
@@ -56,7 +56,7 @@ const originalCoinRates = Object.freeze({ silver: 5, gold: 50, cap: 800 });
 const doubledCoinRates = Object.freeze({ silver: 10, gold: 100, cap: 1600 });
 
 export function coinRates(version) {
-  return version === doubleCoinPointsVersion || version === longStreetPointsVersion || version === expandedPointsVersion || version === bestPointsVersion ? doubledCoinRates : originalCoinRates;
+  return version === doubleCoinPointsVersion || version === longStreetPointsVersion || version === expandedPointsVersion || usesBestPoints(version) ? doubledCoinRates : originalCoinRates;
 }
 
 export function coinAward(silver, gold, handPointsTotal, seats, version) {

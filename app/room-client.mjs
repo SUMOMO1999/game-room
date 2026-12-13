@@ -4,6 +4,33 @@ import { storedGameType } from './games/types.mjs';
 import { createRoomActionIntent } from './platform/room-action-intent.mjs';
 import { isTemporaryGatewayFailure } from './platform/gateway-failure.mjs';
 
+// A revision may also represent a host edit, including a private pack swap
+// that looks identical to guests. Account for every revision before preserving
+// a pending ready gesture or retrying an explicitly rejected ready request.
+export function onlyPeerReadinessChanged(before, after) {
+  if (before?.phase !== 'waiting' || after?.phase !== 'waiting' ||
+      before.selfRole !== 'player' || after.selfRole !== 'player' ||
+      before.roomId !== after.roomId || before.roomCode !== after.roomCode ||
+      before.gameType !== after.gameType || before.matchId !== after.matchId ||
+      before.selfId !== after.selfId || before.hostId !== after.hostId ||
+      before.players.length !== after.players.length) return false;
+  for (const name of ['tableOptions', 'relayTimes', 'relayMode', 'relayPacks']) {
+    if (JSON.stringify(before[name]) !== JSON.stringify(after[name])) return false;
+  }
+  let changes = 0;
+  for (const [i, seat] of before.players.entries()) {
+    const next = after.players[i];
+    if (seat.id !== next.id) return false;
+    if (seat.ready !== next.ready) {
+      // A reset can be indistinguishable from one peer cancelling when a
+      // private pack is replaced. Only transitions *to* ready are unambiguous.
+      if (!next.ready || seat.id === before.selfId) return false;
+      changes++;
+    }
+  }
+  return changes > 0 && changes === after.revision - before.revision;
+}
+
 const SESSION_PREFIX = entryStorageKey('friends-game-room.seat.');
 const RECENT_KEY = entryStorageKey('friends-game-room.recent-seats.v1');
 // Keep two server heartbeats and a short jitter allowance before replacing a
@@ -79,12 +106,12 @@ export function forgetMembership(code, playerId) {
 }
 // Parsing owns no identity notification. Its late completion is harmless even
 // when a transport ignores abort after the public wrapper has already settled.
-async function rawApi(path, { method = 'GET', token, body, signal, onFailureStatus } = {}) {
+async function rawApi(path, { method = 'GET', token, body, signal, onFailureStatus, keepalive } = {}) {
   if (signal?.aborted) throw superseded();
   const epoch = accountGeneration();
   const account = accountState();
   const isUnified = account.mode !== 'legacy';
-  const response = await fetch(gamePath(path), { method, signal, cache: 'no-store', credentials: 'same-origin', headers: {
+  const response = await fetch(gamePath(path), { method, signal, ...(keepalive ? { keepalive: true } : {}), cache: 'no-store', credentials: 'same-origin', headers: {
     ...(!isUnified && token ? { Authorization: `Bearer ${token}` } : {}),
     ...(isUnified && method !== 'GET' && method !== 'HEAD' && account.csrf ? { 'X-CSRF-Token': account.csrf } : {}),
     ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
@@ -116,7 +143,7 @@ async function rawApi(path, { method = 'GET', token, body, signal, onFailureStat
 
 // All entry points, including the first room read and lobby submissions, share
 // one deadline across fetch and JSON. A caller's cancellation still fences it.
-export async function api(path, { method = 'GET', token, body, signal } = {}) {
+export async function api(path, { method = 'GET', token, body, signal, keepalive = false } = {}) {
   if (signal?.aborted) throw superseded();
   const epoch = accountGeneration(), isUnified = unified(), controller = new AbortController();
   const abort = () => controller.abort();
@@ -124,7 +151,7 @@ export async function api(path, { method = 'GET', token, body, signal } = {}) {
   const writing = !['GET', 'HEAD'].includes(method);
   let responseFailureStatus = null;
   try {
-    const send = () => rawApi(path, { method, token, body, signal: controller.signal,
+    const send = () => rawApi(path, { method, token, body, keepalive, signal: controller.signal,
       onFailureStatus: status => { responseFailureStatus = status; } });
     const data = await boundedRequest(async () => {
       try { return await send(); }
@@ -320,6 +347,9 @@ export class RoomClient {
       catch (error) {
         if (!this.live(epoch) || [401, 503].includes(error.status) || error.name === 'AbortError') throw error;
         if (!error.status || [409, 500, 502, 504].includes(error.status)) {
+          // A live view can deliver the committed receipt before a truncated
+          // POST body settles. Do not launch a second read during navigation.
+          if (this.view?.actionReceipts?.some(entry => entry.requestId === body.requestId && entry.status === 'committed')) return this.view;
           await this.refresh();
           const receipt = this.view?.actionReceipts?.find(entry => entry.requestId === body.requestId);
           if (receipt?.status === 'committed') return this.view;

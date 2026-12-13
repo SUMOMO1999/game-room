@@ -1,3 +1,4 @@
+import {saveScope, validEditionSave, outpostScope, validOutpostSave} from './type-help-save.mjs';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, linkSync, rmSync, chmodSync } from 'node:fs';
@@ -7,6 +8,7 @@ import { decryptStoredRecord, encryptionKeyId, recordKey } from './storage.mjs';
 import { createRoomStore } from '../app/rooms.mjs';
 import { validateChatSnapshot } from './chat.mjs';
 import { validateMatchSummary, validateHistoryRecord, validateHistoryIndex } from './match-history.mjs';
+import { relayScopes, relayPackId } from './content/relay-wordbank.mjs';
 import { validateDrawAndGuessWordbankSnapshot, validateDrawAndGuessWordbankState } from './content/draw-and-guess-wordbank.mjs';
 import { validateCanvasRecord, validateCanvasCollection } from './games/draw-and-guess/canvas-service.mjs';
 import { SCORE_SCOPES, SCORE_FOREVER, scoreRecordId, validateScoreState } from './game-scores.mjs';
@@ -21,7 +23,11 @@ export const HISTORY_RECOVERY_SCOPES = Object.freeze([...CHAT_RECOVERY_SCOPES, '
 export const DRAWING_RECOVERY_SCOPES = Object.freeze([...HISTORY_RECOVERY_SCOPES, 'wordbank-packs', 'wordbank-releases', 'wordbank-index', 'draw-canvases']);
 export const SCORE_RECOVERY_SCOPES = Object.freeze([...DRAWING_RECOVERY_SCOPES, 'game-score-ledger', 'game-score-balances', 'game-score-meta']);
 export const HYAKKI_RECOVERY_SCOPES = Object.freeze([...SCORE_RECOVERY_SCOPES, HYAKKI_EVENT_SCOPES.events, HYAKKI_EVENT_SCOPES.meta]);
-export const RECOVERY_SCOPES = Object.freeze([...HYAKKI_RECOVERY_SCOPES, ...NONAME_RECOVERY_SCOPES]);
+export const NONAME_BACKUP_SCOPES = Object.freeze([...HYAKKI_RECOVERY_SCOPES, ...NONAME_RECOVERY_SCOPES]);
+export const INVESTIGATION_BACKUP_SCOPES = Object.freeze([...NONAME_BACKUP_SCOPES,saveScope]);
+export const OUTPOST_BACKUP_SCOPES = Object.freeze([...INVESTIGATION_BACKUP_SCOPES,outpostScope]);
+export const RECOVERY_SCOPES = Object.freeze([...OUTPOST_BACKUP_SCOPES,...Object.values(relayScopes)]);
+const relayKinds=new Map(Object.entries(relayScopes).map(([kind,scope])=>[scope,kind]));
 const EPHEMERAL_SCOPES = new Set(['sessions', 'transactions', 'room-presence']);
 const SELECT = 'SELECT key,revision,expires_ms AS expiresAt,version AS v,payload FROM game_records ORDER BY key';
 const SCHEMA = 'CREATE TABLE game_records (key TEXT PRIMARY KEY,revision TEXT NOT NULL,expires_ms REAL NOT NULL,version INTEGER NOT NULL,payload TEXT NOT NULL); CREATE TABLE game_metadata (name TEXT PRIMARY KEY,value TEXT NOT NULL);';
@@ -56,6 +62,7 @@ function checkedRows(db, key, { artifact = false, checkedAt = Date.now(), gameRe
     checkedAt=manifest.createdAt;
   }
   const rows = db.prepare(SELECT).all();
+  const relayState = { packs: [], releases: [], index: [] };
   const wordbankState = { packs: [], releases: [], index: [] }, canvases = [];
   const drawingRooms=[], drawingSummaries=[], scoreRows=[], scoreRooms=[], scoreSummaries=[];
   const nonameRows = [];
@@ -79,17 +86,22 @@ function checkedRows(db, key, { artifact = false, checkedAt = Date.now(), gameRe
       if (recordKey(scope, id) !== row.key || row.expiresAt !== SCORE_FOREVER) throw new Error('Score identity or retention mismatch');
       scoreRows.push({ scope, value, payloadBytes: Buffer.byteLength(row.payload, 'utf8'), expiresAt: row.expiresAt });
     }
-    if (['wordbank-packs', 'wordbank-releases', 'wordbank-index'].includes(scope)) {
-      validateDrawAndGuessWordbankSnapshot(scope, value);
-      const id = scope === 'wordbank-packs' ? value.id : scope === 'wordbank-releases' ? `${value.packId}:${value.version}` : value.userKey ? `owner-${value.userKey}` : 'quota';
+    const kind = relayKinds.get(scope) ?? scope;
+    if (Object.hasOwn(relayScopes, kind)) {
+      validateDrawAndGuessWordbankSnapshot(kind, value);
+      const id = kind === 'wordbank-packs' ? value.id : kind === 'wordbank-releases' ? `${value.packId}:${value.version}` : value.userKey ? `owner-${value.userKey}` : 'quota';
       if (recordKey(scope, id) !== row.key || row.expiresAt !== Number.MAX_SAFE_INTEGER) throw new Error('Wordbank identity or retention mismatch');
-      wordbankState[scope === 'wordbank-packs' ? 'packs' : scope === 'wordbank-releases' ? 'releases' : 'index'].push(value);
+      const state = kind === scope ? wordbankState : relayState;
+      state[kind === 'wordbank-packs' ? 'packs' : kind === 'wordbank-releases' ? 'releases' : 'index'].push(value);
     }
     if (scope === 'draw-canvases') {
       validateCanvasRecord(value);
       if (recordKey(scope, value.kind === 'quota' ? 'quota' : value.canvasId) !== row.key || row.expiresAt !== Number.MAX_SAFE_INTEGER) throw new Error('Canvas identity or retention mismatch');
       canvases.push(value);
     }
+    if ((scope === saveScope || scope === outpostScope) && (!(scope===saveScope ? validEditionSave : validOutpostSave)(value.save) || !Number.isSafeInteger(value.version) || value.version < 1 ||
+          !/^[a-f0-9]{64}$/.test(value.userKey) || recordKey(scope,value.userKey) !== row.key ||
+          row.expiresAt !== Number.MAX_SAFE_INTEGER)) throw new Error('Invalid game save');
     if (scope === 'game-profiles' && (!/^[a-f0-9]{64}$/.test(value.userKey ?? '') || recordKey(scope, value.userKey) !== row.key)) throw new Error('Profile identity mismatch');
     if (scope === 'rooms' && value.snapshot) {
       if (!/^[a-f0-9]{32}$/.test(value.snapshot.roomId ?? '') || recordKey(scope, value.snapshot.roomId) !== row.key) throw new Error('Room identity mismatch');
@@ -132,6 +144,12 @@ function checkedRows(db, key, { artifact = false, checkedAt = Date.now(), gameRe
   }
   validateRoomBackup(nonameRows,recordKey);
   validateDrawAndGuessWordbankState(wordbankState);
+  validateDrawAndGuessWordbankState(relayState);
+  if (relayState.packs.some(p=>!relayPackId(p.id)||p.draft.words.length>2000) ||
+    relayState.releases.some(v=>!relayPackId(v.packId)||v.words.length>2000) ||
+    relayState.packs.length && !relayState.packs.some(p=>p.id==='relay-base' && p.visibility==='shared' && !p.retired && p.publishedHead)) {
+    throw new Error('Invalid relay wordbank');
+  }
   if (canvases.length) validateCanvasCollection(canvases);
   validateDrawingRecoveryReferences({rooms:drawingRooms,canvases,wordbankState,summaries:drawingSummaries});
   validateScoreRecoveryReferences({ rooms: scoreRooms, summaries: scoreSummaries, state: validateScoreState(scoreRows) });
@@ -292,7 +310,7 @@ function signedBackupManifest(db, key) {
       || !Number.isSafeInteger(manifest.createdAt) || manifest.createdAt < 0
       || !Number.isSafeInteger(manifest.recordCount) || manifest.recordCount < 0
       || !/^[a-f0-9]{64}$/.test(manifest.digest ?? '') || manifest.authSessionsIncluded !== false
-      || ![RECOVERY_SCOPES, HYAKKI_RECOVERY_SCOPES, SCORE_RECOVERY_SCOPES, DRAWING_RECOVERY_SCOPES, HISTORY_RECOVERY_SCOPES, CHAT_RECOVERY_SCOPES, LEGACY_RECOVERY_SCOPES].some((scopes) => JSON.stringify(manifest.scopes) === JSON.stringify(scopes))) throw new Error('Backup manifest verification failed');
+      || ![RECOVERY_SCOPES, OUTPOST_BACKUP_SCOPES, INVESTIGATION_BACKUP_SCOPES, NONAME_BACKUP_SCOPES, HYAKKI_RECOVERY_SCOPES, SCORE_RECOVERY_SCOPES, DRAWING_RECOVERY_SCOPES, HISTORY_RECOVERY_SCOPES, CHAT_RECOVERY_SCOPES, LEGACY_RECOVERY_SCOPES].some((scopes) => JSON.stringify(manifest.scopes) === JSON.stringify(scopes))) throw new Error('Backup manifest verification failed');
   return manifest;
 }
 

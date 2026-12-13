@@ -3,7 +3,13 @@ import { isOriginalRank } from './build-items.mjs';
 export const handcraftPoolVersion = 7;
 export const bestPointsVersion = 13;
 export const handcraftSurvivalVersion = 14;
-export const usesHandcraft = version => version === bestPointsVersion || version === handcraftSurvivalVersion;
+export const openPoolVersion = 8;
+export const openPointsVersion = 15;
+export const openSurvivalVersion = 16;
+export const usesOpenRoutes = version => version === openPointsVersion || version === openSurvivalVersion;
+export const usesBestPoints = version => version === bestPointsVersion || version === openPointsVersion;
+export const usesHandType = version => version === handcraftSurvivalVersion || version === openSurvivalVersion;
+export const usesHandcraft = version => usesBestPoints(version) || usesHandType(version);
 
 const different = values => new Set(values).size;
 const suit = card => card.suit;

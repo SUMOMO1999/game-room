@@ -1,4 +1,5 @@
-import { bestPointsVersion } from './handcraft.mjs';
+import { choicePoolVersion } from './expansion-items.mjs';
+import { bestPointsVersion, openPointsVersion } from './handcraft.mjs';
 import {expandedItems, expandedPointsVersion, usesExpandedPool} from './expanded-pool.mjs';
 import { buildItems, longStreet } from './build-items.mjs';
 import { routeItems, routePoolVersion, inRoutePool } from './route-items.mjs';
@@ -30,12 +31,12 @@ export const survivalScoringVersion = 7;
 export const doubleCoinPointsVersion = 8;
 export const longStreetPointsVersion = 9;
 export const longStreetSurvivalVersion = 10;
-export const scoringVersion = bestPointsVersion;
+export const scoringVersion = openPointsVersion;
 export const usesLongStreetTiers = version => version === longStreetPointsVersion || version === longStreetSurvivalVersion || usesExpandedPool(version);
 export const usesRouteRules = version => [routePointsVersion, survivalScoringVersion, doubleCoinPointsVersion].includes(version) || usesLongStreetTiers(version);
 export const requiresScoringAcknowledgement = version => version === doubleCoinPointsVersion || usesLongStreetTiers(version);
 export const usesBuildRules = version => version === previousPointsVersion || version === previousSurvivalVersion || usesRouteRules(version);
-export const hasWeightedRanks = version => [weightedScoringVersion, previousPointsVersion, routePointsVersion, doubleCoinPointsVersion, longStreetPointsVersion, expandedPointsVersion, bestPointsVersion].includes(version);
+export const hasWeightedRanks = version => [weightedScoringVersion, previousPointsVersion, routePointsVersion, doubleCoinPointsVersion, longStreetPointsVersion, expandedPointsVersion, bestPointsVersion, openPointsVersion].includes(version);
 export const rankPointWeight = 1.25;
 // Rows of the in-game score card, in the same order as handTypes.
 export const handScores = [
@@ -405,7 +406,8 @@ items.goldenCoin = {
 Object.assign(items, buildItems, routeItems, expandedItems);
 export const battleToolFor = id => items[id]?.build || items[id]?.key ? items[id] : items['once-' + id];
 export const stockFor = (item) => item.pool || (item.duration ? 2 : 1);
-export const inItemPool = (item, pool) => stockFor(item) <= pool && (pool < routePoolVersion || inRoutePool(item));
+export const inItemPool = (item, pool) => stockFor(item) <= pool && (pool < routePoolVersion || inRoutePool(item)) &&
+  (pool !== choicePoolVersion || item.pool !== 8);
 const survivalEffects = new Set(['glass','fist','life','charm','pick','heal','guardPin','echo','lastStand','adrenaline','barrier']);
 export const worksInMode = (item, scoreOnly) => scoreOnly ? worksInPointsMatch(item) : !item.scoreOnly;
 export const worksInPointsMatch = (item) => !item.survival && !item.build?.survival && !survivalEffects.has(item.effect || item.id);

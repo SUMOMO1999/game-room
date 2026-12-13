@@ -1,3 +1,4 @@
+import { lockedCard, rankLimit, choiceId } from './expansion.mjs';
 import { active, battleRelics, attackBonus, person, phase, note, demand, alive, chapterIndex, battlesPerChapter } from './table.mjs';
 import {canCarry,carryAvailable} from './effects.mjs';
 import { evaluate, blockValue, compareKey } from './poker.mjs';
@@ -9,12 +10,12 @@ export function submit(g, p, m) {
     !p.choice &&
       Array.isArray(ids) &&
       ids.length >= 1 &&
-      ids.length <= 5 &&
+      ids.length <= rankLimit(p) &&
       new Set(ids).size === ids.length,
-    '主手需要一至五张不同的牌',
+    '超过本手可亮的牌数',
   );
   demand(
-    ids.every((id) => p.hand.some((c) => c.id === id) && id !== p.guard),
+    ids.every((id) => p.hand.some((c) => c.id === id) && id !== p.guard && !lockedCard(p,id)),
     '主手中有不能使用的牌',
   );
   p.choice = [...ids];
@@ -143,7 +144,7 @@ function absorbShield(p, damage) {
   if (absorbed) p.eventShield -= absorbed;
   return absorbed;
 }
-export function attack(g, p, id, now) {
+export function attack(g, p, id, now, reaction = null) {
   demand(p.id === g.attacker && targets(g).includes(id), '请选择亮起的对手');
   const target = person(g, id),
     r = g.showdown.find((x) => x.id === p.id),
@@ -170,7 +171,10 @@ export function attack(g, p, id, now) {
   if (apply('shieldCrack',offense,shieldAtStart>0)) target.eventShield--;
   const handBlock=defense.includes('barrier') ? raw : Math.min(raw,defenseValue);
   const eventBlocked=absorbShield(target,raw-handBlock);
-  const actual=raw-handBlock-eventBlocked;
+  const silverBlocked=Number(Boolean(reaction?.silverGuard))+Number(Boolean(reaction?.covered));
+  if (reaction?.silverGuard) triggers.push(choiceId('silverGuard'));
+  if (reaction?.covered) triggers.push(choiceId('coverFriend'));
+  const actual=Math.max(0,raw-handBlock-eventBlocked-silverBlocked);
   if (offense.includes('fist')) record(p,'fist');
   if (offense.includes('glass')) record(p,'glass');
   if (p.adrenaline) record(p,'adrenaline');

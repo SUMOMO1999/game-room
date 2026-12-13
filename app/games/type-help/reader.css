@@ -1,0 +1,22 @@
+:root{--desk-safe-top:env(safe-area-inset-top,0px);--desk-safe-bottom:env(safe-area-inset-bottom,0px);--desk-safe-left:env(safe-area-inset-left,0px);--desk-safe-right:env(safe-area-inset-right,0px);color-scheme:dark;font:16px/1.6 system-ui,sans-serif;background:#17221d;color:#f6efdb}
+*{box-sizing:border-box}body{margin:0;height:100vh;height:100dvh;display:flex;flex-direction:column}
+header{display:flex;justify-content:space-between;align-items:center;min-height:40px;padding:4px max(12px,env(safe-area-inset-right)) 4px max(12px,env(safe-area-inset-left));padding-top:max(4px,env(safe-area-inset-top));font-size:.88rem;border-bottom:1px solid #435447;color:#c7cbb8}
+a{color:inherit;padding:4px}main{flex:1;min-height:0;display:grid;place-items:center}
+section{width:min(36rem,100%);padding:24px}h1{font:clamp(2.5rem,9vw,4.2rem)/1.1 ui-monospace,monospace;margin:0;color:#ebd6a8}
+button,label{position:relative;display:inline-flex;align-items:center;min-height:44px;margin:.2em .4em .2em 0;padding:.4em 1em;border:1px solid #94a68e;border-radius:.4em;background:#283b31;color:#fff8e5;cursor:pointer;font:inherit}
+button{background:#e3c990;color:#19241c}label:focus-within,button:focus-visible,a:focus-visible{outline:2px solid #f3d48b}
+label input{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
+.hint,#status{color:#b7c7ba;font-size:.85rem}#status{margin:0;padding:0 12px}#status:not(:empty){padding:8px 12px}
+iframe{display:block;width:100%;height:100%;border:0;background:#111}[hidden]{display:none!important}
+#download{align-self:center;color:#f6e4a7;padding:8px 20px}
+
+header{gap:12px}header span{margin-right:auto}#notice{position:fixed;z-index:3;top:calc(max(4px,env(safe-area-inset-top)) + 46px);left:12px;max-width:min(360px,calc(100% - 24px));margin:0}#notice:not(:empty){padding:8px 12px;color:#fbebc8;background:#28342b;border:1px solid #796446;border-radius:5px}#status{padding:0}
+
+/* Keep the reading desk in the layout viewport while an IME covers part of it. */
+html,body{overflow:hidden;overscroll-behavior:none;touch-action:manipulation}
+body{position:fixed;inset:0;height:auto}
+main{min-width:0;grid-template: minmax(0,1fr) / minmax(0,1fr)}
+iframe{min-height:0;min-width:0}
+
+/* Keep the startup state accessible while the game frame initializes. */
+#desk > *{grid-area:1 / 1}

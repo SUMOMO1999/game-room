@@ -1,3 +1,7 @@
+import { hasIncomingCard } from './rules/match.mjs';
+import { expansionPanel, expansionStatus, privateAuctionPanel } from './expansion-view.mjs';
+import { blocksBlind, lockedCard, mutedSkill, rankLimit } from './rules/expansion.mjs';
+import { matchesOrder } from './rules/open-market.mjs';
 import { items, cast, itemDescription, activeAims } from './rules/catalog.mjs';
 import { bestSelection, evaluate, blockValue } from './rules/poker.mjs';
 import { canMatchNeighbor } from './rules/route-items.mjs';
@@ -28,6 +32,7 @@ import {
 import {interactionPanel, handReminder} from './interaction-view.mjs';
 import { itemHint } from './display-copy.mjs';
 const names = {
+  skillChoice: '技能时机',
   interact: '战后互动',
   growth: '战间奖励',
   auction: '竞拍',
@@ -39,6 +44,13 @@ const names = {
   hit: '攻防结算',
   finish: '终场',
 };
+function buildRestriction(v) {
+  const status=expansionStatus(v);
+  if (!status) return '';
+  const release=v.choices?.find(choice=>choice.key==='payRelease');
+  return '<div class="choiceRestriction"><span>'+esc(status)+'</span>'+
+    (release ? button(release.label,'expandOpen',release.key) : '')+'</div>';
+}
 const byId = (v, id) => v.players.find((p) => p.id === id)?.name || '牌友';
 export function draftFor(v) {
   return {
@@ -116,6 +128,7 @@ export function effectStatus(id, v) {
     const caption={bid:'出价',pass:'跳过',blind:'抽牌'}[kind];
     return effectReady(id,v) ? '可用 · '+caption : (batch ? '第 '+batch+' 批' : '竞拍')+' · '+caption;
   }
+  if (item.expansionChoice) return effectReady(id,v) ? '现在可用' : item.recipe ? '成牌时自动生效' : '等使用时机';
   if (id === 'ledger') return v.growth?.canLedger ? '选取奖励时可翻账本' : '竞拍积攒记号，选物时使用';
   if (!activeAims.has(item.aim) && !['auction', 'growth'].includes(item.aim)) return '满足条件时自动生效';
   if (effectReady(id, v)) return item.aim === 'auction' ? '竞拍可用 · ' + auctionAction[id] : '现在可用';
@@ -132,7 +145,9 @@ export function effectStatus(id, v) {
 }
 export function effectReady(itemId, v) {
   const p = v.own;
-  if (!p || !v.actors.includes(v.self) || remaining(p, itemId) <= 0) return false;
+  if (!p || !v.actors.includes(v.self) || mutedSkill(p,itemId)) return false;
+  if (items[itemId].expansionChoice) return v.choices?.some(x=>x.key===items[itemId].key);
+  if (remaining(p,itemId)<=0 || p.sample) return false;
   const item = items[itemId],
     id = item.effect || itemId,
     aim = item.aim;
@@ -406,17 +421,21 @@ export function drawTable(v, d, room) {
         const badges = (v.award?.pressure || v.pressure || [])
           .filter(mark => mark.card === c.id)
           .map(mark => esc(pressureRule(mark.key).badge));
+        const silverOnly=v.silverLots?.includes(c.id);
+        const opened=(v.openBids || []).filter(bid=>bid.card===c.id);
         return (
           '<div class="lot" data-card="' + esc(c.id) + '">' +
           (badges.length ? '<button type="button" class="lotPressure" data-act="lotPressure" data-val="' +
             esc(c.id) + '" aria-label="' + badges.join('、') + '，查看明牌标记">' +
             badges.map(label => '<span>' + label + '</span>').join('') + '</button>' : '') +
+          (silverOnly ? '<span class="silverLot">仅银筹</span>' : '') +
           face(c, {
             action: 'lot',
             sel: v.phase === 'auction' && c.id === selected,
             label: '明牌',
             badge: (locked?.fallback || d.fallback)===c.id?'备选':'',
           }) +
+          opened.map(bid=>'<small class="publicQuote">'+esc(byId(v,bid.id))+' · '+bid.silver+' 银</small>').join('') +
           (v.phase === 'award' ? bidRows(v, c.id) : '') +
           (v.phase === 'auction' && can && me && c.id === selected ? stepper(v, d) : '') +
           '</div>'
@@ -440,9 +459,10 @@ export function drawTable(v, d, room) {
         insurance = d.item === 'insure',
         tail = d.item === 'tail';
       const item=items[d.item], intent={...d};
-      const legal=kind=>!item?.marketAction || item.marketAction===kind && marketAllowed(item.key,kind,me,v.market,intent);
+      const legal=kind=>!item?.marketAction || item.marketAction===kind && marketAllowed(item.key,kind,me,v.market,intent) &&
+        (item.shop?.channel!=='rebate' || d.silver>0 && matchesOrder(item,v.market.find(c=>c.id===d.card),me.hand));
       const underToll = !!d.card && !meetsToll(v.pressure,d.card,v.self,d.silver,d.gold);
-      const inactive = underToll || !legal('bid') || !d.card || (!d.gold && !d.silver) ||
+      const inactive = v.silverLots?.includes(d.card) && d.gold>0 || underToll || !legal('bid') || !d.card || (!d.gold && !d.silver) ||
         (insurance && !d.gold) || (tail && !!d.gold) || d.silver>me.silver+me.bank;
       const canUseTrick = trick && v.players.some(q => q.id === d.target && targetable(q)) &&
         (!swap || backPicked && me.hand.some(c => c.id === d.offer));
@@ -456,8 +476,8 @@ export function drawTable(v, d, room) {
           (!legal('pass') || reserve && !d.card ? 'disabled' : '') + '><b>跳过</b><small>' +
           (canClear ? '解压分签' : item?.key==='toll' ? '布置设关' : reserve ? '预约剩牌' : '免费 · 桌上剩牌') + '</small></button>' +
         '<button class="quoted" data-act="blind" title="花 2 银，从牌库随机抽一张" ' +
-          (!legal('blind') || me.silver < 2 ? 'disabled' : '') + '><b>抽牌</b><small>' +
-          (item?.key==='wax' ? '2 银 · 布置封蜡' : peek ? '2 银 · 摸二留一' : '2 银 · 牌库') + '</small></button>';
+          (!legal('blind') || me.silver < 2 || blocksBlind(v,me) ? 'disabled' : '') + '><b>抽牌</b><small>' +
+          (blocksBlind(v,me) ? '本批已截暗抽' : item?.key==='wax' ? '2 银 · 布置封蜡' : peek ? '2 银 · 摸二留一' : '2 银 · 牌库') + '</small></button>';
     } else
       actions = msg(
         me?.pending
@@ -482,7 +502,8 @@ export function drawTable(v, d, room) {
     center = rewardPanel(v, d, can, room);
   } else if (v.phase === 'build') {
     if (me && (me.choice || can)) {
-      const ids = (me.choice||d.main).filter((id) => me.hand.some((c) => c.id === id) && id !== me.guard);
+      const limit=rankLimit(me);
+      const ids = (me.choice||d.main).filter((id) => me.hand.some((c) => c.id === id) && id !== me.guard && !lockedCard(me,id)).slice(0,limit);
       d.main = ids;
       const main = me.hand.filter((c) => ids.includes(c.id)),
         e = evaluate(main, battleRelics(me), me.vow, v.scoringVersion || 1,me,true),
@@ -510,10 +531,10 @@ export function drawTable(v, d, room) {
             (battleRelics(me).includes('barrier')?'全挡':'备牌抵 '+(def.pair+def.pin+(def.lowWall||0)))+'</span>')+'</header>'+
           '<div class="miniCards">'+scoredCards(e,main,!me.choice)+'</div>'+
           scoreSlip(e,awards)+(e.missingNaturalForFive?'<small>五条还差 '+e.missingNaturalForFive+' 张原点数牌</small>':'')+
-          '</div>';
-        actions = me.choice ? msg('已锁定 ' + main.length + '/5 · 等亮牌') :
+          (can ? buildRestriction(v) : '')+'</div>';
+        actions = me.choice ? msg('已锁定 ' + main.length + '/'+limit+' · 等亮牌') :
           button('推荐主手', 'suggest') +
-          button('亮牌 · ' + main.length + '/5', 'submit', '', 'gold', !main.length);
+          button('亮牌 · ' + main.length + '/'+limit, 'submit', '', 'gold', !main.length);
       }
     } else actions = msg(me?.choice ? '已锁定 · 等亮牌' : '等牌友组牌');
   } else if (v.phase === 'interact') {
@@ -560,12 +581,32 @@ export function drawTable(v, d, room) {
         button('返回棋牌室', 'exit') + '</div>',
     );
   }
+  if (v.skillChoice) {
+    center=expansionPanel(v,d);
+    market='';
+    actions='';
+  } else if (can && ['auction','build'].includes(v.phase)) {
+    const privateLook=v.phase==='auction' && (me.sample || me.spy && !d.dismissedSpy);
+    const panel=expansionPanel(v,d);
+    if (panel || privateLook) {
+      center=panel || privateAuctionPanel(v);
+      market='';
+      actions='';
+    } else {
+      const status=expansionStatus(v);
+      const release=v.choices?.find(choice=>choice.key==='payRelease');
+      if (v.phase==='auction') {
+        if (status) actions+=msg(status);
+        if (release) actions+=button(release.label,'expandOpen',release.key);
+      }
+    }
+  }
   if (me && me.hand.length && !['finish','interact'].includes(v.phase)) {
     const sel = v.phase === 'build' ? me.choice || d.main : swap && d.offer ? [d.offer] : [];
     hand =
       '<div class="handLabel">' +
       (v.phase === 'build'
-        ? '主手 ' + sel.length + ' / 5' + (v.scoreOnly ? '' : '　·　其余为备牌')
+        ? '主手 ' + sel.length + ' / '+rankLimit(me) + (v.scoreOnly ? '' : '　·　其余为备牌')
         : '我的私牌' + (v.phase === 'award' ? '' : ' · ' + me.hand.length)) +
       ' </div><div class="handrow" style="--n:' +
       me.hand.length +
@@ -575,9 +616,9 @@ export function drawTable(v, d, room) {
       me.hand
         .map((c) =>
           face(c, {
-            action: swap ? 'offerCard' : v.phase === 'build' && can ? 'hand' : '',
+            action: swap ? 'offerCard' : v.phase === 'build' && can && !lockedCard(me,c.id) ? 'hand' : '',
             sel: sel.includes(c.id),
-            badge: (swap && c.id===d.offer ? '换出' : me.exchange?.received===c.id && me.exchange.batch===v.batch && auction ? '换入' : '') || hintFor(c, me, d) || (me.waxed?.includes(c.id) ? '封蜡' : c.id === me.guard ? '暗扣' : c.id===me.carryMark && canCarry(c) ? (sel.includes(c.id) ? '亮出不留' : '留给下战') : c.copy ? '复写' : ''),
+            badge: (swap && c.id===d.offer ? '换出' : me.exchange?.received===c.id && me.exchange.batch===v.batch && auction ? '换入' : '') || hintFor(c, me, d) || (lockedCard(me,c.id) ? '仅备牌' : me.waxed?.includes(c.id) ? '封蜡' : c.id === me.guard ? '暗扣' : c.id===me.carryMark && canCarry(c) ? (sel.includes(c.id) ? '亮出不留' : '留给下战') : c.copy ? '复写' : ''),
             css:
               d.item && v.phase === 'build'
                 ? d.source === c.id
@@ -585,7 +626,7 @@ export function drawTable(v, d, room) {
                   : possibleSource(d.item, c, me, d)
                     ? 'valid'
                     : 'dim'
-                : v.phase === 'award' && c === me.hand.at(-1) && v.award.received.some((r) => r.id === v.self) ? 'incoming' : '',
+                : v.phase === 'award' && c === me.hand.at(-1) && hasIncomingCard(v.award, v.self, me.hand) ? 'incoming' : '',
             label: '手牌',
           }),
         )
@@ -634,7 +675,7 @@ export function drawTable(v, d, room) {
             count = me[kind].filter((x) => x === key).length;
           return (
             '<button type="button" class="pocket ' +
-            (effectReady(key, v) || !activeAims.has(item.aim) && !['auction', 'growth'].includes(item.aim) ? '' : 'spent ') +
+            (effectReady(key, v) || !item.expansionChoice && !activeAims.has(item.aim) || item.recipe && !['auction', 'growth'].includes(item.aim) ? '' : 'spent ') +
             (v.phase === 'auction' && item.aim === 'auction' && effectReady(key, v) ? 'auctionReady ' : '') +
             (d.item === key ? 'active' : '') +
             '" data-act="item" data-val="' +
@@ -655,7 +696,7 @@ export function drawTable(v, d, room) {
         })
         .join('');
     if (skillList) {
-      const label = me && v.phase !== 'finish' ? button('我的技能 ' + unique.length, 'bag', kind, 'skillLabel') : '';
+      const label = me && v.phase !== 'finish' ? button('我的技能 ' + unique.length + (v.phase==='auction' && v.itemPoolVersion>=8 ? ' · 牌路' : ''), 'bag', kind, 'skillLabel') : '';
       paint(id, label + (pockets
         ? '<div class="skillStrip" role="group" aria-label="技能栏，可左右滑动" tabindex="0">' + pockets + '</div>'
         : ''));

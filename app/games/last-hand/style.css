@@ -2247,6 +2247,76 @@ html[data-game-theme]:not([data-game-theme=classic]) :is(#settings,#sheet) :is(s
   #world[data-phase="auction"] #seatTags > .tag:nth-child(-n+2) { translate: -50% -75%; }
 }
 
+/* The connection, route and toolbar have independent widths. Never draw a
+   countdown behind a control when the foldable viewport changes shape. */
+@container table (orientation: portrait) and (width > 550px) {
+  #world[data-screen='table'] #route {
+    top: max(55px, calc(env(safe-area-inset-top) + 49px));
+  }
+  #world[data-screen='table'] #phaseTitle { padding-block: 1px; }
+}
+@container table (orientation: landscape) and (min-height: 521px) and (max-width: 820px) {
+  #world[data-screen=table]:has(.room-voice-toolbar) #tableStatus {
+    padding: 3px 5px; font-size: 11px;
+  }
+  #world[data-screen=table]:has(.room-voice-toolbar) #tableStatus .roomMeta { display: flex; }
+  #world[data-screen=table]:has(.room-voice-toolbar) #phaseBar {
+    padding: 3px 6px; gap: 4px; font-size: 11px;
+  }
+  #world[data-screen=table]:has(.room-voice-toolbar) #phaseBar time { padding-left: 4px; }
+  #world[data-screen=table]:has(.room-voice-toolbar) #phaseBar i { width: 4px; height: 4px; margin: 0 1px; }
+}
+@container table (orientation: landscape) and (min-height: 521px) and (max-width: 720px) {
+  #world[data-screen=table]:has(.room-voice-toolbar) #phaseBar {
+    display: grid; grid-template-columns: auto auto auto; row-gap: 2px;
+  }
+  #world[data-screen=table]:has(.room-voice-toolbar) #phaseBar .chapterTrail {
+    grid-row: 2; grid-column: 1 / -1; justify-content: center; line-height: 1;
+  }
+  #world[data-screen=table]:has(.room-voice-toolbar) #phaseTitle { padding: 1px 5px; }
+}
+@container table (orientation: landscape) and (max-height: 520px) and (max-width: 565px) {
+  #world[data-screen=table]:has(.room-voice-toolbar) #route {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; text-align: left;
+  }
+  #world[data-screen=table]:has(.room-voice-toolbar) .routeHeading { display: contents; }
+  #world[data-screen=table]:has(.room-voice-toolbar) #phaseBar {
+    padding: 2px 4px; gap: 4px; margin: 0; font-size: 11px;
+  }
+  #world[data-screen=table]:has(.room-voice-toolbar) #phaseBar time { padding-left: 4px; }
+  #world[data-screen=table]:has(.room-voice-toolbar) #phaseBar i { width: 4px; height: 4px; margin: 0 1px; }
+  #world[data-screen=table]:has(.room-voice-toolbar) #routeStatus {
+    flex: 0 0 auto; max-width: 100%; white-space: normal; padding: 2px 3px;
+  }
+  #world[data-screen=table]:has(.room-voice-toolbar) #phaseTitle { padding: 1px 3px; font-size: 13px; }
+}
+@container table (orientation: landscape) and (max-width: 410px) {
+  #world[data-screen=table]:has(.room-voice-toolbar) #phaseBar {
+    gap: 2px; padding-inline: 2px;
+  }
+  #world[data-screen=table]:has(.room-voice-toolbar) #phaseBar time { padding-left: 2px; }
+  #world[data-screen=table]:has(.room-voice-toolbar) #phaseBar i { width: 3px; height: 3px; }
+}
+@container table (orientation: portrait) and (max-width: 340px) {
+  #world:has(.room-voice-toolbar) #tableStatus { padding-inline: 2px; }
+}
+@container table (orientation: portrait) and (max-height: 565px) {
+  #world[data-phase=skillChoice] #hand { bottom: max(59px, env(safe-area-inset-bottom)); }
+}
+@container table (orientation: landscape) and (max-width: 455px) {
+  #world[data-phase=skillChoice] #center { left: 59%; max-width: 60cqw; }
+  #world[data-phase=skillChoice] .panelButtons button { padding-inline: 6px; }
+}
+@container table (orientation: portrait) and (max-height: 414px) {
+  #world[data-screen=table][data-phase=skillChoice] #route {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 3px; min-height: 24px; width: 94cqw;
+  }
+  #world[data-phase=skillChoice] #center { top: 49%; }
+  #world[data-phase=skillChoice] .choicePanel { padding: 3px 6px; }
+  #world[data-phase=skillChoice] .choicePanel h2 { font-size: 14px; margin: 0; }
+  #world[data-phase=skillChoice] .handLabel { margin: 0; }
+}
+
 #world[data-phase='attack'] #hand { pointer-events: none; }
 #world[data-phase='attack'] #hand :is(.face,button) { pointer-events: auto; }
 @container table (orientation: landscape) and (max-width: 700px) and (max-height: 520px) {
@@ -2342,6 +2412,11 @@ button.scoreEquation { display: block; min-height: 0; padding: 0; border: 0; bor
 /* The action row shows the live count, including while the selected hand is locked. */
 #world[data-phase='build']:has(.buildReceipt) #hand .handLabel { display: none; }
 @container table (orientation: portrait) {
+  /* A selected hand lifts 11px. Preserve the normal button position when
+     the existing gap already clears the rank, outline and tap area. */
+  #world[data-phase='build']:has(.buildReceipt) #actions {
+    bottom: max(24cqh, calc(10cqh + var(--hw) * 1.4 + 21px));
+  }
   #world #center:has(.buildReceipt) { left: 50%; width: min(92cqw,520px); max-width: none; }
   .buildReceipt .miniCards .face { width: min(13cqw,8.9cqh); }
 }
@@ -2392,4 +2467,112 @@ button.scoreEquation { display: block; min-height: 0; padding: 0; border: 0; bor
 @media (prefers-reduced-motion: no-preference) {
   .buildReceipt .scoreEquation b { animation: score-ink .18s ease-out; }
   @keyframes score-ink { from { color: white; } to { color: #ffdc91; } }
+}
+
+.bookPager:not([hidden]) { display:flex; align-items:center; justify-content:space-between; gap:.4rem; padding:.5rem 0; }
+.bookPager output { font-variant-numeric:tabular-nums; }
+
+.marketAdvice { border-bottom:1px solid currentColor; padding:0 0 .35rem; margin:0 0 .4rem; }
+.marketAdvice p { margin:.2rem 0; font-variant-numeric:tabular-nums; }
+
+.choicePanel {
+  box-sizing: border-box;
+  width: min(30rem, 100%);
+  max-height: min(65dvh, 29rem);
+  display: flex;
+  flex-direction: column;
+  overscroll-behavior: contain;
+  text-align: left;
+}
+.choicePanel h2 { margin-bottom: .25rem; }
+.choicePanel p { margin: 0 0 .55rem; line-height: 1.45; }
+.choiceGroup {
+  display: grid;
+  grid-template-columns: 4.1rem minmax(0,1fr);
+  align-items: center;
+  gap: .4rem;
+  padding: .28rem 0;
+}
+.choiceGroup > span { font-size: .8rem; }
+.choiceGroup > div, .choiceOptions, .choicePanel .panelButtons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .32rem;
+}
+.choicePanel .panelButtons { justify-content: flex-end; margin: .45rem 0 0; }
+.choiceGroup .face { width: clamp(26px, 6.2vh, 50px); }
+.choiceGroup .face.selected { outline: 2px solid #f8d48b; outline-offset: 1px; }
+.choicePrice { display: inline-flex; align-items: center; gap: .25rem; }
+.choiceOptions button { display: flex; align-items: center; gap: .3rem; min-height: 2.55rem; }
+.choiceOptions .gem { width: 1.5rem; height: 1.7rem; }
+.choicePanel.privateLook { width: max-content; max-width: 100%; text-align: center; }
+.choicePanel.privateLook .choiceGroup { display: block; }
+.choicePanel.privateLook .choiceGroup > div { justify-content: center; }
+.silverLot, .publicQuote {
+  display: block;
+  max-width: 100%;
+  padding: .13rem .18rem;
+  border-radius: .25rem;
+  background: #232232ed;
+  color: #ffe7ac;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: .7rem;
+  text-align: center;
+}
+
+.choiceContents { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 2px; }
+.choicePanel .panelButtons { flex: 0 0 auto; }
+@media (max-height: 450px) {
+  .choicePanel { padding: 6px 9px; }
+  .choicePanel .choiceGroup { padding: .15rem 0; }
+  .choicePanel .panelButtons { margin-top: .25rem; }
+  .choicePanel .panelButtons button { min-height: 31px; padding-block: 3px; }
+}
+@media (max-height: 375px) {
+  .choicePanel .choiceGroup .face { width: clamp(23px, 6.5dvh, 31px); }
+  .choicePanel .choiceGroup { padding-block: 1px; }
+  .choicePanel p { margin-bottom: 3px; }
+  .choicePrice { gap: .15rem; }
+}
+.choiceRestriction {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  border-top: 1px solid #a08c6e77;
+  margin-top: 5px;
+  padding-top: 4px;
+  color: #ffe1aa;
+  font-size: clamp(11px, 1.2cqw, 14px);
+  text-align: left;
+}
+.choiceRestriction button { min-height: 30px; padding: 3px 8px; flex: none; }
+@container table (orientation: portrait) and (max-height: 520px) {
+  #world #center:has(.buildReceipt .choiceRestriction) { top: 42%; }
+}
+@container table (orientation: landscape) and (max-height: 375px) {
+  #world #center:has(.buildReceipt .choiceRestriction) { top: 39%; }
+  .choiceRestriction { margin-top: 2px; padding-top: 2px; }
+}
+
+/* Keep seat and timer edits together, with the commit action visible during rotation. */
+#sheet #sheetBody:has(> #roomTimers) { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow: hidden; }
+#sheet #roomTimers {
+  min-height: 0; overflow: auto; overscroll-behavior: contain; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 2px;
+}
+#roomTimers label { min-width: 0; }
+#roomTimers :is(input,select) { min-width: 0; width: 100%; font-size: 16px; }
+#sheet #roomTimers[data-mode=score] { grid-template-columns: minmax(0, 4fr) minmax(0, 6fr); }
+#roomTimers[data-mode=score] .lengthChoice { grid-column: span 1; }
+#sheet .seatCommit { flex: none; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+#sheet .seatNote { white-space: pre-line; text-wrap: balance; font-size: 13px; line-height: 1.4; }
+#sheet #roomTimers:has(select:invalid) + .seatCommit .seatNote { font-weight: 800; color: var(--lh-ui-ink, #ffe3ab); }
+#sheet .seatCommit .sheetAction { flex: none; margin: 0; min-height: 44px; white-space: nowrap; }
+#home .roomTiming [data-act=editTimers]{min-height:40px}
+@media (max-height: 430px) {
+  #sheet #sheetBody:has(> #roomTimers) { padding-block: 6px; gap: 5px; }
+  #sheet #roomTimers { gap: 5px 10px; }
 }

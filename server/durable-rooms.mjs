@@ -263,6 +263,7 @@ export function createDurableRoomStore({ storage, now = Date.now, ttlMs = 8 * 60
     await rememberRoom(record.value.snapshot, userKey);
     return membership(record.value.snapshot, userKey);
   }
+  const parksRetired = snapshot => snapshot.gameType === 'parks' && !gameRegistry.creationTypes().includes('parks');
   async function joinRoom(code, userKey, name, id, role, expectedGameType) {
     identity(userKey); requestId(id); name = nickname(name);
     if(role!==undefined && !['player','spectator'].includes(role)) fail(400,'INVALID_ROLE','请选择玩家或观众。');
@@ -274,6 +275,7 @@ export function createDurableRoomStore({ storage, now = Date.now, ttlMs = 8 * 60
     for (let attempt = 0; attempt < maxCasAttempts; attempt += 1) {
       const { roomId, record } = await resolvedRoom(code);
       const room = record.value;
+      if (parksRetired(room.snapshot)) fail(410,'GAME_RETIRED','国家公园已下架。');
       if (expectedGameType && expectedGameType !== room.snapshot.gameType)
         fail(409,'WRONG_GAME','桌号属于另一款游戏，请从棋牌室大厅进入。');
       if (room.joins[joinKey]) {
@@ -440,6 +442,8 @@ export function createDurableRoomStore({ storage, now = Date.now, ttlMs = 8 * 60
       if (!['leave', 'transferHost'].includes(input.type) && record.value.snapshot.phase === 'playing' && record.value.snapshot.turnClock
           && now() >= record.value.snapshot.turnClock.deadlineAt) { await advanceExpiredTurn(roomId); continue; }
       engine(record.value.snapshot).getTrustedView(code, userKey);
+      if (input.type !== 'leave' && parksRetired(record.value.snapshot))
+        fail(410,'GAME_RETIRED','国家公园已下架。');
       const prepared = await prepareAction(copy(record.value.snapshot), userKey, input, { expiresAt: now() + pausedTtlMs });
       const roomEngine = engine(record.value.snapshot, prepared);
       // A stable presence revision fences a reconnect racing an offline-host takeover.
@@ -464,7 +468,7 @@ export function createDurableRoomStore({ storage, now = Date.now, ttlMs = 8 * 60
           pendingRecords: [...(record.value.pendingRecords ?? []), ...(snapshot?.pendingRecords ?? [])] };
       const adapter = adapterFor(record.value.snapshot);
       const deadline = typeof adapter.actionDeadline === 'function'
-        ? adapter.actionDeadline(record.value.snapshot, input)
+        ? adapter.actionDeadline(record.value.snapshot, input, actingSeatId)
         : record.value.snapshot.phase === 'playing' && record.value.snapshot.turnClock
           && !['leave', 'transferHost'].includes(input.type) ? record.value.snapshot.turnClock.deadlineAt : null;
       // A response prepared in time must also commit before its exact deadline.

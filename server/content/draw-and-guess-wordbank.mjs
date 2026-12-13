@@ -67,6 +67,10 @@ function fingerprint(operation, packId, input) {
 function content(pack) {
   return { name: pack.name, categories: copy(pack.draft.categories), words: pack.draft.words.map(word => ({ ...copy(word), status: word.status === 'retired' ? 'retired' : 'reviewed' })) };
 }
+export function relayEntries(release) {
+  const active = new Set(defaultDrawingCategoryIds(release.categories, 'relay-base'));
+  return release.words.filter(word => word.status === 'reviewed' && active.has(word.category));
+}
 function previewHash(pack) { return hash({ packId: pack.id, revision: pack.draftRevision, head: pack.publishedHead, content: content(pack) }); }
 function restoreHash(pack, release) { return hash({ packId: pack.id, revision: pack.draftRevision, head: pack.publishedHead, draft: pack.draft, targetVersion: release.version, targetHash: release.contentHash }); }
 
@@ -175,7 +179,7 @@ export function validateDrawAndGuessWordbankState(state) {
 
 /** Server-only API. The BFF supplies a verified actor; never construct it from a request body.
  * Writes require atomic compareAndSwapMany. There is no single-record fallback. */
-export function createDrawAndGuessWordbank({ storage, now = Date.now, limits: overrides = {}, maxCasAttempts = 30, protectedReference = null } = {}) {
+export function createDrawAndGuessWordbank({ storage, now = Date.now, limits: overrides = {}, maxCasAttempts = 30, protectedReference = null, relaySeed = null } = {}) {
   if (!storage?.read || !storage?.compareAndSwapMany) throw new TypeError('Wordbanks require atomic encrypted multi-record storage.');
   if (protectedReference !== null && typeof protectedReference !== 'function') throw new TypeError('Content reference protection must be a trusted callback.');
   if (!Number.isSafeInteger(maxCasAttempts) || maxCasAttempts < 1 || maxCasAttempts > 100) throw new TypeError('Invalid content retry bound.');
@@ -231,6 +235,7 @@ export function createDrawAndGuessWordbank({ storage, now = Date.now, limits: ov
     return { scope: INDEX, id: 'quota', expectedVersion: saved.version, value, expiresAt: FOREVER };
   }
   function packLimits(pack) {
+    if (relaySeed && pack.id === 'relay-base' && pack.retired) fail(400, 'BASE_REQUIRED', '默认题库必须保留，可以单独移除不合适的题目。');
     if (pack.draft.categories.length > limits.categories || pack.draft.words.length > (pack.visibility === 'shared' ? limits.sharedWords : limits.privateWords)) fail(409, 'PACK_COUNT_LIMIT', '词库分类或词条达到上限。');
     if (bytes(pack) > (pack.visibility === 'shared' ? limits.sharedBytes : limits.privateBytes)) fail(409, 'PACK_BYTE_LIMIT', '词库草稿与记录达到字节上限。');
   }
@@ -317,7 +322,13 @@ export function createDrawAndGuessWordbank({ storage, now = Date.now, limits: ov
       const saved = await storage.read(PACKS, entry.packId);
       if (!saved) continue;
       access(actor, saved.value);
-      packs.push({ id: saved.value.id, name: saved.value.name, visibility: saved.value.visibility, retired: saved.value.retired,
+      let publication;
+      if (relaySeed && !saved.value.retired && saved.value.publishedHead) {
+        const head = await storage.read(RELEASES, releaseId(entry.packId, saved.value.publishedHead));
+        if (!head || head.value.contentHash !== saved.value.versions.find(v=>v.version===saved.value.publishedHead)?.hash) fail(503,'CONTENT_CORRUPT','题包发布记录不完整。');
+        publication = { name: head.value.name, count: relayEntries(head.value).length };
+      }
+      packs.push({ ...(publication ? {publication} : {}), id: saved.value.id, name: saved.value.name, visibility: saved.value.visibility, retired: saved.value.retired,
         draftRevision: saved.value.draftRevision, publishedHead: saved.value.publishedHead,
         categories: copy(saved.value.draft.categories), stats: summarizeDrawAndGuessWordbank(saved.value.draft.words) });
     }
@@ -330,7 +341,7 @@ export function createDrawAndGuessWordbank({ storage, now = Date.now, limits: ov
     return execute(actor, 'create', null, { ...input, name }, async (who, q) => {
       const count = q.value.packs.filter(entry => input.visibility === 'shared' ? entry.visibility === 'shared' : entry.visibility === 'private' && entry.ownerKey === who.userKey).length;
       if (count >= (input.visibility === 'shared' ? limits.sharedPacks : limits.privatePacks)) fail(409, 'PACK_QUOTA', '此范围词库数量已达到上限。');
-      const packId = `dg-pack-${randomBytes(12).toString('hex')}`;
+      const packId = `${relaySeed ? 'relay' : 'dg'}-pack-${randomBytes(12).toString('hex')}`;
       const pack = { schemaVersion: 1, id: packId, name, visibility: input.visibility,
         ownerKey: input.visibility === 'private' ? who.userKey : null, retired: false, draftRevision: 0,
         draft: { categories: [{ id: 'custom', name: '自定义', status: 'active' }], words: [] }, publishedHead: null,
@@ -354,7 +365,7 @@ export function createDrawAndGuessWordbank({ storage, now = Date.now, limits: ov
       validateDrawAndGuessWordbankSnapshot(RELEASES, source.value);
       const count = q.value.packs.filter(entry => input.visibility === 'shared' ? entry.visibility === 'shared' : entry.visibility === 'private' && entry.ownerKey === who.userKey).length;
       if (count >= (input.visibility === 'shared' ? limits.sharedPacks : limits.privatePacks)) fail(409, 'PACK_QUOTA', '此范围词库数量已达到上限。');
-      const packId = `dg-pack-${randomBytes(12).toString('hex')}`;
+      const packId = `${relaySeed ? 'relay' : 'dg'}-pack-${randomBytes(12).toString('hex')}`;
       const pack = { schemaVersion: 1, id: packId, name, visibility: input.visibility,
         ownerKey: input.visibility === 'private' ? who.userKey : null, retired: false, draftRevision: 0,
         draft: { categories: copy(source.value.categories), words: source.value.words.map(word => ({ ...copy(word), packId,
@@ -444,6 +455,13 @@ export function createDrawAndGuessWordbank({ storage, now = Date.now, limits: ov
     }
     if (!defaultDrawingCategoryIds(candidate.categories, pack.id).length) {
       report.valid = false; report.errors.push({ code: 'empty-default-categories', path: 'categories', message: '请至少勾选一个已启用的默认分类。' });
+    }
+    if (relaySeed) {
+      const min = pack.id === 'relay-base' ? 10 : 1;
+      if (relayEntries(candidate).length < min) {
+        report.valid = false;
+        report.errors.push({ code: 'relay-minimum', path: 'words', message: '勾选的分类至少要有 ' + min + ' 道可用题。' });
+      }
     }
     return { packId, draftRevision: pack.draftRevision, publishedHead: pack.publishedHead, previewHash: previewHash(pack), report, content: candidate };
   }
@@ -549,7 +567,38 @@ export function createDrawAndGuessWordbank({ storage, now = Date.now, limits: ov
     return { requestId: receipt.requestId, fingerprint: receipt.fingerprint, operation: receipt.operation, packId: receipt.packId,
       status: receipt.status === 'pending' ? 'unknown' : receipt.status, ...(receipt.result ? { result: copy(receipt.result) } : {}), ...(receipt.error ? { error: copy(receipt.error) } : {}) };
   }
+  // Never replace a member's draft or published head when the service restarts.
+  async function initializeRelay() {
+    const packId = 'relay-base', name = '画画传话公共题库';
+    for (let attempt = 0; attempt < maxCasAttempts; attempt++) {
+      const saved = await storage.read(PACKS, packId);
+      if (saved) {
+        validateDrawAndGuessWordbankSnapshot(PACKS, saved.value);
+        if (saved.value.visibility !== 'shared' || !saved.value.publishedHead || saved.value.retired) fail(503, 'CONTENT_CORRUPT', '公共题库暂时不可用。');
+        return { imported: false, packId, publishedHead: saved.value.publishedHead };
+      }
+      const q = await quota(), next = copy(q.value);
+      if (next.packs.length) fail(503, 'CONTENT_CORRUPT', '公共题库目录不完整。');
+      const draft = copy(relaySeed), contentHash = hash({ name, ...draft }), publishedAt = now();
+      const release = { schemaVersion: 1, packId, version: 1, name, ...draft,
+        contentHash, publishedAt, publicationSource: 'system-seed', publisher: { displayName: '画画传话', displayCode: 'system-seed' } };
+      const pack = { schemaVersion: 1, id: packId, name, visibility: 'shared', ownerKey: null,
+        retired: false, draftRevision: 0, draft, publishedHead: 1, lastPublishedVersion: 1,
+        versions: [{ version: 1, hash: contentHash, publishedAt }], references: [], history: [],
+        seed: { version: 1, hash: hash(draft), initialPublished: true } };
+      packLimits(pack);
+      validateDrawAndGuessWordbankSnapshot(PACKS, pack);
+      validateDrawAndGuessWordbankSnapshot(RELEASES, release);
+      next.packs.push({ packId, visibility: 'shared', ownerKey: null });
+      const changes = [{ scope: PACKS, id: packId, expectedVersion: null, value: pack },
+        { scope: RELEASES, id: releaseId(packId, 1), expectedVersion: null, value: release },
+        quotaChange(q, next, bytes(pack) + bytes(release))];
+      if (await storage.compareAndSwapMany({changes})) return { imported: true, packId, publishedHead: 1 };
+    }
+    fail(409, 'CONTENT_BUSY', '公共题库正在初始化。');
+  }
   async function ensureSeed({ publishInitial = false } = {}) {
+    if (relaySeed) return initializeRelay();
     if (typeof publishInitial !== 'boolean') fail(400, 'SEED_OPTIONS', '初始化选项无效。');
     const seedHash = hash({ categories: DRAW_AND_GUESS_CATEGORIES, words: DRAW_AND_GUESS_SEED });
     const originalHash = hash({ categories: DRAW_AND_GUESS_PREVIOUS_CATEGORIES.slice(0, 8), words: DRAW_AND_GUESS_ORIGINAL_SEED });

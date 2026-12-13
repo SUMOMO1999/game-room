@@ -1,10 +1,9 @@
 import { api, normalizeCode, rememberMembership, recentSeats, forgetMembership } from './room-client.mjs';
-import { loadAccount, accountState, accountGeneration, onAccountChange, logoutAccount, watchAccountLifecycle, reauthenticationHref } from './account-client.mjs';
+import { OUTPOST_OWNER_KEY, outpostKey, loadAccount, accountState, accountGeneration, onAccountChange, logoutAccount, watchAccountLifecycle, reauthenticationHref } from './account-client.mjs';
 import { roomPhaseLabel, exitConsequence, createExitRequest, historyOutcome, historyPoints, historyBalanceLabel,historyParksRating } from './lobby-model.mjs';
 import { gamePath } from './entry-path.mjs';
 import { gameName, roomHref, gameDetails } from './game-routing.mjs';
 import { gamePresentation, gamePresentations, creatableGamePresentations } from './games/catalog.mjs';
-import { parksCreationConfiguration } from './games/parks/configuration.mjs';
 import { gameIllustrationSvg } from './practice-hub.mjs';
 const $=id=>document.getElementById(id);
 const raw=new URLSearchParams(location.search).get('room');
@@ -146,7 +145,6 @@ function drawAccount() {
   const restored=!privateReady;renderedGeneration=accountGeneration();
   const state=accountState(),legacy=state.mode==='legacy';
   refreshGameChoices(state);
-  if ($('wordbank-link')) $('wordbank-link').hidden = !state.drawingEnabled;
   privateReady=legacy || state.authenticated;
   $('lobby-forms').hidden=!(legacy || state.authenticated);
   document.body.dataset.lobbyAuth=privateReady?'member':'guest';
@@ -178,13 +176,17 @@ function drawAccount() {
   for(const seat of (legacy?recentSeats():state.recentRooms || [])) {
     const row=document.createElement('div');row.className='recent-seat';
     const label=document.createElement('div');label.className='recent-room-label';
-    const title=document.createElement('strong');title.textContent=`${gameName(seat.gameType)} · 房间 ${seat.roomCode} · ${roomPhaseLabel(seat.phase)}${seat.selfRole==='spectator'?' · 观战':''}`;
+    const retired=seat.gameType==='parks' && !state.parksEnabled;
+    const status=retired?'已下架':roomPhaseLabel(seat.phase)+(seat.selfRole==='spectator'?' · 观战':'');
+    const title=document.createElement('strong');title.textContent=`${gameName(seat.gameType)} · 房间 ${seat.roomCode} · ${status}`;
     const info=document.createElement('span');info.textContent=`${seat.name || '我的座位'}${seat.playersCount?` · ${seat.playersCount} 人`:''}${seat.expiresAt?` · 保留至 ${dateText(seat.expiresAt)}`:''}`;label.append(title,info);
     const controls=document.createElement('div');controls.className='recent-room-controls';
     const button=document.createElement('button');button.className='secondary-button';button.textContent='进入房间 ↗';
     const leave=document.createElement('button');leave.className='text-button';leave.textContent='退出房间';
-    controls.append(button,leave);row.append(label,controls);$('recent-list').append(row);
+    if (!retired) controls.append(button);
+    controls.append(leave);row.append(label,controls);$('recent-list').append(row);
     leave.addEventListener('click',()=>prepareExit(seat,leave));
+    if (retired) continue;
     button.addEventListener('click',async()=>{
       if(!privateReady) return;
       const generation=accountGeneration(),epoch=privateEpoch;button.disabled=true;
@@ -199,7 +201,8 @@ function drawAccount() {
 async function enter(form,join) {
   const state=accountState();if(!privateReady || state.mode!=='legacy' && !state.authenticated) {notice('请先完成登录核验。');return;}
   if (!join && $('create-game').value === 'last-hand') {
-    location.assign(gamePath('/games/last-hand/index.html?play=friends'));
+    // Honour the table launcher's verified upgrade path for installed practice caches.
+    location.assign(gamePath('/last-hand.html?play=friends'));
     return;
   }
   if (!join && $('create-game').value === 'noname') {
@@ -214,12 +217,11 @@ async function enter(form,join) {
   const gameType=join?undefined:$('create-game').value;
   const role=join?$('join-role')?.value || 'player':undefined;
   if(!join) gameDetails(gameType);
-  const initialConfiguration=!join && gameType==='parks'?parksCreationConfiguration(document):undefined;
-  const fingerprint=JSON.stringify({name,code:join?code:null,...(!join?{gameType}:{role}),...(initialConfiguration?{initialConfiguration}:{})});
+  const fingerprint=JSON.stringify({name,code:join?code:null,...(!join?{gameType}:{role})});
   if(form.requestFingerprint!==fingerprint) {form.requestFingerprint=fingerprint;form.requestId=crypto.randomUUID();}
   const submission={sequence:++entrySubmissionSequence,button,generation,epoch,navigating:false};entrySubmissions.set(form,submission);
   const live=()=>entrySubmissions.get(form)===submission && privateLive(generation,epoch);
-  try {const data=await privateApi(join?`/api/rooms/${code}/join`:'/api/rooms',{method:'POST',body:{name,...(!join?{gameType}:{role}),...(initialConfiguration?{initialConfiguration}:{}),...(state.mode!=='legacy'?{requestId:form.requestId}:{})}});
+  try {const data=await privateApi(join?`/api/rooms/${code}/join`:'/api/rooms',{method:'POST',body:{name,...(!join?{gameType}:{role}),...(state.mode!=='legacy'?{requestId:form.requestId}:{})}});
     if(!live()) return;
     go(state.mode==='legacy'?rememberMembership(data,name):data);
     submission.navigating=true;form.requestId=null;form.requestFingerprint=null;
@@ -232,6 +234,13 @@ $('create-form').addEventListener('submit',event=>{event.preventDefault();enter(
 function updateCreateGame() {
   const selected = $('create-game').value;
   const launcher = selected === 'noname';
+  const banks = $('wordbank-link');
+  if (banks) {
+    const relay = selected === 'sketch-relay' || !accountState().drawingEnabled;
+    banks.hidden = !accountState().drawingEnabled && !Array.from($('create-game').options).some(item=>item.value==='sketch-relay');
+    banks.href = relay ? './words.html?game=sketch-relay' : './words.html';
+    banks.textContent = relay ? '画画传话 · 题库 ↗' : '词库 · 你画我猜 / 画画传话 ↗';
+  }
   $('noname-launch-row').hidden = !launcher;
   $('create-form').closest('.create-card').hidden = launcher;
   const practice = $('selected-practice');
@@ -241,7 +250,6 @@ function updateCreateGame() {
   }
   if (launcher) return;
   const game=gameDetails(selected);
-  const parksSettings=$('create-parks-settings');if(parksSettings)parksSettings.hidden=$('create-game').value!=='parks';
   $('create-game-description').textContent=`${game.name} · ${game.minPlayers===game.maxPlayers?game.minPlayers:`${game.minPlayers}～${game.maxPlayers}`} 人 · ${gamePresentation($('create-game').value).createHint}`;
   practice.href=`./${gamePresentation($('create-game').value).practicePage}`;practice.setAttribute('aria-label',`${game.name}先练一局`);practice.textContent=`练习${game.name} ↗`;
   $('create-form').querySelector('button[type=submit]').textContent=`创建${game.name}房间 →`;
@@ -283,6 +291,19 @@ function refreshGameChoices(state) {
       title.textContent = game.name;
       if (solo) {
         players.textContent = '单人';
+        if(game.gameType==='outpost'){
+          try {
+            if(localStorage.getItem(OUTPOST_OWNER_KEY)===accountState().userKey && accountState().userKey) {
+              players.textContent = '准备中';
+              const worker=navigator.serviceWorker?.controller;
+              if(worker){
+                const pipe=new MessageChannel();
+                pipe.port1.onmessage=event=>{pipe.port1.close();players.textContent=event.data?.ready?'可离线':'单人';};
+                worker.postMessage({kind:'outpost-status'},[pipe.port2]);
+              }else players.textContent='单人';
+            }
+          } catch {players.textContent='单人';}
+        }
         card.href = gamePath('/' + game.practicePage);
       } else {
         players.textContent = game.playerLabel ||
@@ -305,7 +326,11 @@ $('join-form').addEventListener('submit',event=>{event.preventDefault();enter(ev
 $('create-name').addEventListener('input',()=>{$('join-name').value=$('create-name').value;});
 $('create-name').addEventListener('invalid',()=>{$('lobby-name-field').open=true;$('create-name').focus();notice('请先填一个 1～16 字的昵称。');});
 $('account-retry').addEventListener('click',()=>accountLifecycle.refresh());
-$('account-logout').addEventListener('click',async()=>{try {await logoutAccount();drawAccount();notice('已退出棋牌室，房间座位会保留。');} catch(error) {notice(error.message);}});
+$('account-logout').addEventListener('click',async()=>{
+  let dirty=false;
+  try {dirty=JSON.parse(localStorage.getItem(outpostKey(accountState().userKey)))?.dirty;}catch{}
+  if(dirty&&!window.confirm('荒原哨站有进度只存在本机。退出后，需要用同一账号登录这台设备才能继续同步。确定退出？'))return;
+  try {await logoutAccount();drawAccount();notice('已退出棋牌室，房间座位会保留。');} catch(error) {notice(error.message);}});
 $('lobby-exit-cancel').addEventListener('click',()=>{$('lobby-exit-dialog').close();exitState=null;});
 $('lobby-exit-confirm').addEventListener('click',async()=>{
   const pending=exitState;if(!pending || !privateLive(pending.generation,pending.epoch)) return;

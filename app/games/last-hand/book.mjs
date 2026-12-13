@@ -8,7 +8,6 @@ import {
   damagePenalty,
   rankPointWeight,
   scoringVersion,
-  stockFor,
   inItemPool,
   worksInMode,
   itemDescription,
@@ -16,8 +15,10 @@ import {
   goals,
   cardName,
 } from './rules/catalog.mjs';
-import { el, esc, button, gem, showDetail, face, paint, getObj, saveObj } from './widgets.mjs';
-import { bestPointsVersion, handcraftSurvivalVersion } from './rules/handcraft.mjs';
+import { priorAuctionLog } from './rules/match.mjs';
+import { el, esc, button, gem, notify, showDetail, face, paint, getObj, saveObj } from './widgets.mjs';
+import { choicePoolVersion } from './rules/expansion-items.mjs';
+import { usesBestPoints, usesHandType } from './rules/handcraft.mjs';
 import { coinRates } from './rules/build-rewards.mjs';
 import { career } from './practice.mjs';
 import { decisionSummary, matchSummary } from './timing.mjs';
@@ -32,7 +33,6 @@ const table = (heads, rows) =>
   rows.map((r) => '<tr>' + r.map((c) => '<td>' + esc(c) + '</td>').join('') + '</tr>').join('') +
   '</table>';
 const preference = 'olh:book';
-const newestPool = Math.max(...Object.values(items).map(stockFor));
 const sections = [
   ['hands', '牌型'], ['rules', '玩法'], ['items', '物品'], ['events','互动'], ['goals', '战绩'], ['history', '记录'],
 ];
@@ -52,6 +52,9 @@ export function restoreBook(v) {
   if (sections.some(([key]) => key === saved?.tab)) current = saved.tab;
   if (saved?.open) return book(current, v);
 }
+function beforeWinner(v) {
+  return v?.phase === 'award' && !['winner', 'collect', 'home'].includes(el('world').dataset.beat);
+}
 export function syncBook(v, careerChanged = false) {
   if (careerChanged && current === 'goals') contentKey = '';
   if (!el('bookPanel').hidden) return book(current, v);
@@ -59,7 +62,7 @@ export function syncBook(v, careerChanged = false) {
 export async function book(tab = 'hands', v = null) {
   const version = v ? v.scoringVersion || 1 : scoringVersion;
   const rates = coinRates(version);
-  const pool = v ? v.itemPoolVersion || 1 : newestPool;
+  const pool = v ? v.itemPoolVersion || 1 : choicePoolVersion;
   const fourBattles = !v || v.chapterVersion >= 2;
   const scoreOnly = v?.scoreOnly === true;
   const weightedPoints = '手分＝（牌型底分＋成牌点数 ×' + rankPointWeight +
@@ -73,10 +76,12 @@ export async function book(tab = 'hands', v = null) {
   el('bookPanel').hidden = false;
   el('codexBtn').setAttribute('aria-expanded', 'true');
   // Keep scroll, search text and focused controls while a hand or a bid is in progress.
+  const history = tab === 'history' && v?.log &&
+    (beforeWinner(v) ? priorAuctionLog(v.log, v.award) : v.log);
   const key = JSON.stringify([tab, version, v?.interactionVersion, v?.settings.mode, scoreOnly, v?.settings.expansion,
     tab === 'rules' && [fourBattles, decisionSummary(v?.settings), matchSummary(v?.settings)], tab === 'items' && pool,
     tab === 'events' && v?.interactionPointsVersion,
-    tab === 'history' && v?.log, tab === 'goals' && v?.status]);
+    history, tab === 'goals' && v?.status]);
   if (key === contentKey && !opening) return;
   const ticket = ++revision;
   contentKey = key;
@@ -131,31 +136,14 @@ export async function book(tab = 'hands', v = null) {
       ]),
     ) + paragraph(hasWeightedRanks(version) ? (!v ? '新积分桌。' : '') + weightedPoints :
       version >= 2 ? '基础手分＝（牌型底分＋成牌点数）×倍率。技能另算。' : '手分＝底分＋成牌点数。') +
-      (version === bestPointsVersion ? paragraph('同一手能凑出几种牌型时，按技能加成后的最高分结算。同分取较高牌型。') :
-       version === handcraftSurvivalVersion ? paragraph('同一手能凑出几种牌型时，按最高牌型结算；同牌型取高分。') : '') +
+      (usesBestPoints(version) ? paragraph('同一手能凑出几种牌型时，按技能加成后的最高分结算。同分取较高牌型。') :
+       usesHandType(version) ? paragraph('同一手能凑出几种牌型时，按最高牌型结算；同牌型取高分。') : '') +
       (usesBuildRules(version) ? paragraph('五条需要至少 3 张原本同点的牌。同花五条加 10% 基础手分，五条加成最高翻倍。') : '') +
       (scoreOnly && usesBuildRules(version) ? paragraph(`余筹按人均牌分计。每银${rates.silver / 100}%，每金${rates.gold / 100}%，封顶${rates.cap / 100}%。`) : '');
   if (tab === 'items')
     body =
       '<div class="bookFilters"><input type="search" id="itemSearch" aria-label="搜名称或效果" placeholder="搜索"><select id="itemKind" aria-label="物品类型"><option value="">全部</option><option value="relic">持续能力</option><option value="tool">一次性道具</option><option value="auction">竞拍相关</option><option value="extra">原创扩展</option></select></div><p id="emptyBook" hidden>没有匹配的物品。</p>' +
-      Object.values(items)
-        .filter((x) => inItemPool(x, pool) && (!v || worksInMode(x,scoreOnly)) && (!v || v.settings.expansion || !x.extra))
-        .map(
-          (x) =>
-            '<div class="itemLine" data-book-id="' +
-            x.id +
-            '">' +
-            gem(x.id) +
-            '<div>' + button(x.name,'inspectItem',x.id,'itemName') + ' <small>' +
-            ['', 'Ⅰ', 'Ⅱ', 'Ⅲ'][x.tier] +
-            ' · ' +
-            x.category +
-            (x.extra ? ' · 原创' : '') +
-            '</small><p>' +
-            esc(itemHint(x.id,version)) +
-            '</p></div></div>',
-        )
-        .join('');
+      '<div id="bookItems"></div><div class="bookPager" hidden><button type="button" id="bookPrev">上一页</button><output id="bookPage" aria-live="polite"></output><button type="button" id="bookNext">下一页</button></div>';
   if (tab === 'events') {
     body = v && !v.interactionVersion ? paragraph('这张旧桌沿用开局规则。新开的积分桌和生存桌都有战后互动。') :
       paragraph('本手头名与末名各选一次，两张明牌、一张暗牌。头名每张有八成概率抽到公平玩法，末名每张有八成概率抽到翻身玩法。') +
@@ -190,8 +178,8 @@ export async function book(tab = 'hands', v = null) {
         .join('');
   }
   if (tab === 'history')
-    body = v?.log?.length
-      ? [...v.log].reverse().map(paragraph).join('')
+    body = history?.length
+      ? [...history].reverse().map(paragraph).join('')
       : paragraph('入席后，这里会记下公开的竞拍和每战结果。');
   if (ticket !== revision) return;
   container.innerHTML = body;
@@ -199,24 +187,37 @@ export async function book(tab = 'hands', v = null) {
   if (tab === 'items') {
     const search = document.getElementById('itemSearch'),
       kind = document.getElementById('itemKind');
-    const rows = document.querySelectorAll('[data-book-id]');
-    const filter = () => {
-      const query = search.value.trim();
-      let count = 0;
-      for (const row of rows) {
-        const item = items[row.dataset.bookId];
-        const match =
-          (!kind.value || (kind.value === 'auction' ? ['auction','auctionAuto'].includes(item.aim) || item.id === 'ledger' || item.supplies : kind.value === 'extra' ? item.extra : item.kind === kind.value)) &&
-          (item.name.includes(query) || item.category.includes(query) || itemDescription(item.id, version, scoreOnly).includes(query));
-        row.hidden = !match;
-        if (match) count++;
-      }
-      document.getElementById('emptyBook').hidden = count !== 0;
-    };
-    search.oninput = kind.onchange = filter;
+    const available=Object.values(items).filter(x=>inItemPool(x,pool) && (!v || worksInMode(x,scoreOnly)) && (!v || v.settings.expansion || !x.extra));
+    const results=el('bookItems'), previous=el('bookPrev'), next=el('bookNext');
+    const size=24;
+    let page=0, matches=available;
+    function paintPage() {
+      const pages=Math.ceil(matches.length/size);
+      results.innerHTML=matches.slice(page*size,(page+1)*size).map(x=>
+        '<div class="itemLine" data-book-id="'+esc(x.id)+'">'+gem(x.id)+'<div>'+
+        button(x.name,'inspectItem',x.id,'itemName')+' <small>'+['','Ⅰ','Ⅱ','Ⅲ'][x.tier]+' · '+
+        esc(x.category)+(x.extra?' · 原创':'')+'</small><p>'+esc(itemHint(x.id,version))+'</p></div></div>').join('');
+      el('emptyBook').hidden=matches.length!==0;
+      previous.parentElement.hidden=pages<2;
+      previous.disabled=page===0; next.disabled=page+1>=pages;
+      el('bookPage').textContent=(page+1)+' / '+pages;
+    }
+    function filter() {
+      const query=search.value.trim();
+      matches=available.filter(item=>
+        (!kind.value || (kind.value==='auction'?['auction','auctionAuto'].includes(item.aim) || item.id==='ledger' || item.supplies:
+          kind.value==='extra'?item.extra:item.kind===kind.value)) &&
+        (!query || item.name.includes(query) || item.category.includes(query) || itemDescription(item.id,version,scoreOnly).includes(query)));
+      page=0;paintPage();
+    }
+    previous.onclick=()=>{if(page>0){page--;paintPage();container.scrollTop=0;}};
+    next.onclick=()=>{if((page+1)*size<matches.length){page++;paintPage();container.scrollTop=0;}};
+    search.oninput=kind.onchange=filter;
+    paintPage();
   }
 }
 export function auctionBill(v, target) {
+  if (beforeWinner(v)) return notify('正在开标，揭晓得主后可查明细。');
   const a = v.award || v.lastAward;
   if (!a) return;
   const who = (id) => v.players.find((x) => x.id === id)?.name;

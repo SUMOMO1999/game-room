@@ -127,9 +127,14 @@ export function createRoomStore({ now = Date.now, ttlMs = 8 * 60 * 60 * 1000,
     // Phase clocks may appear after an ordinary untimed turn. Their explicit
     // null is a policy, not evidence that the game has no future deadlines.
     if (typeof adapterFor(room).gameClock === 'function') { startClock(room, clock?.firstPlayerId); return; }
-    if (!clock) return;
+    const duration = adapterFor(room).stageDurationMs?.(room);
+    if (duration === 0) { room.turnClock = null; return; }
+    if (!clock) {
+      if (duration !== undefined) startClock(room, currentPlayer(room), duration);
+      return;
+    }
     if (room.game.round !== clock.round || currentPlayer(room) !== clock.playerId) {
-      startClock(room, clock.firstPlayerId, clock.durationMs);
+      startClock(room, clock.firstPlayerId, duration ?? clock.durationMs);
     } else if (room.phase === 'paused' && clock.pausedAt === null) {
       const at = now(); clock.remainingMs = Math.max(0, clock.deadlineAt - at); clock.pausedAt = at; clock.deadlineAt = null;
     } else if (room.phase === 'playing' && clock.pausedAt !== null) {
@@ -322,7 +327,7 @@ export function createRoomStore({ now = Date.now, ttlMs = 8 * 60 * 60 * 1000,
       ...(room.roomId ? { roomId: room.roomId } : {}),
       hostId: room.hostId, selfId: player.id,
       selfRole,spectatorCapacity:SPECTATOR_CAPACITY,
-      ...adapterFor(room).roomView(room, { now: now() }),
+      ...adapterFor(room).roomView(room, { now: now(), viewerId: player.id }),
       hostCanTakeOver: selfRole==='player' && !!context.hostCanTakeOver, expiresAt: expiry(room),
       matchId: room.matchId ?? null,
       // Saved participants remain public after departure; account ownership and
@@ -423,7 +428,7 @@ export function createRoomStore({ now = Date.now, ttlMs = 8 * 60 * 60 * 1000,
           if (issue) fail(issue.status, issue.code, issue.message);
         }
       }
-      const deadline = typeof adapter.actionDeadline === 'function' ? adapter.actionDeadline(room, input)
+      const deadline = typeof adapter.actionDeadline === 'function' ? adapter.actionDeadline(room, input, player.id)
         : room.phase === 'playing' && !['leave', 'transferHost'].includes(input.type) ? room.turnClock?.deadlineAt : null;
       if (deadline != null && now() >= deadline) fail(409, typeof adapter.actionDeadline === 'function' ? 'RESPONSE_EXPIRED' : 'TURN_TIMEOUT',
         typeof adapter.actionDeadline === 'function' ? '机会已结束，请同步后继续。' : '本回合时间已到，正在换人，请同步后继续。');
@@ -473,14 +478,14 @@ export function createRoomStore({ now = Date.now, ttlMs = 8 * 60 * 60 * 1000,
         room.matchId = newMatchId; room.matchStartedAt = startedAt; delete room.matchEndedAt;
         room.matchParticipants = room.players.map(({ id, userKey, name }) => ({ playerId: id, ...(userKey ? { userKey } : {}), name }));
         room.pauseVote = null; delete room.abortedResult; delete room.clockAdvance; delete room.lastMatchResult;
-        const durationMs = adapter.turnTimeoutMs(turnTimeoutMs);
+        const durationMs = adapter.stageDurationMs?.(room) ?? adapter.turnTimeoutMs(turnTimeoutMs);
         if (typeof adapter.gameClock === 'function' || durationMs > 0 && adapter.supportsTimeout(room.game)) startClock(room, currentPlayer(room), durationMs);
         else delete room.turnClock;
       } else if (input.type === 'rematch') {
         if (player.id !== room.hostId) fail(403, 'HOST_REQUIRED', '只有房主可以发起下一局。');
         if (!['finished', 'aborted'].includes(room.phase)) fail(409, 'GAME_NOT_FINISHED', '本局结束后才能再来一局。');
         resetForWaiting(room);
-        if (typeof adapter.rematchRoomUpdates === 'function') Object.assign(room, adapter.rematchRoomUpdates(room, gameOptions));
+        if (typeof adapter.rematchRoomUpdates === 'function') Object.assign(room, adapter.rematchRoomUpdates(room, gameOptions, beforeGame));
       } else if (input.type === 'leave') {
         const endedActiveGame = !spectator && ['playing', 'paused'].includes(room.phase);
         if(!spectator) {abort(room, 'player-left', player.id, context.presence);room.pauseVote = null;}
@@ -495,6 +500,7 @@ export function createRoomStore({ now = Date.now, ttlMs = 8 * 60 * 60 * 1000,
         if (room.hostId === player.id) {
           room.hostId = room.players.find((entry) => context.connected[entry.id])?.id ?? room.players[0]?.id ?? null;
           room.hostSinceAt = now();
+          adapter.onHostChanged?.(room);
           const host = room.players.find((entry) => entry.id === room.hostId);
           if (host) activity(room, player, 'transferHost', `${host.name}接任房主。`);
         }
@@ -518,6 +524,7 @@ export function createRoomStore({ now = Date.now, ttlMs = 8 * 60 * 60 * 1000,
         if (player.id !== room.hostId && (!context.hostCanTakeOver || target !== player.id)) fail(403, 'HOST_ACTIVE', '房主仍在线或正在重连，请稍后再接管。');
         if (target === room.hostId) fail(409, 'ALREADY_HOST', '这位玩家已经是房主。');
         room.hostId = target; room.hostSinceAt = now();
+        adapter.onHostChanged?.(room);
       } else if (input.type === 'pause') {
         if (room.phase !== 'playing') fail(409, 'GAME_NOT_PLAYING', '只有进行中的对局可以暂停。');
         room.pauseVote ??= { requestedBy: player.id, agreedIds: [] };
@@ -561,6 +568,12 @@ export function createRoomStore({ now = Date.now, ttlMs = 8 * 60 * 60 * 1000,
       const actionText = texts[input.type] ?? adapter.describeAction({ action: input, player, beforeGame, afterGame: room.game, guessResult });
       if (actionText !== null && actionText !== undefined) activity(room, player, input.type, actionText);
       if (room.phase === 'finished' && adapter.actionFields(input.type) !== null) activity(room, null, 'finished', '本局已结束，结算已保存。');
+      // Only the owner's recoverable draft changed. Preserve the public revision,
+      // so a private brush stroke cannot race another player's ready/pause action.
+      if (input.type === adapter.privateCheckpoint) {
+        player.requests.set(input.requestId, { fingerprint });
+        return { view: playerView(room, player, context) };
+      }
       room.revision += 1;
       if (input.type !== 'pause' || room.phase === 'paused') room.lastActiveAt = now();
       player.requests.set(input.requestId, { fingerprint, ...(guessResult ? { guessResult } : {}) });
@@ -766,11 +779,11 @@ export function createRoomStore({ now = Date.now, ttlMs = 8 * 60 * 60 * 1000,
           || typeof entry[1].error[1] !== 'string' || typeof entry[1].error[2] !== 'string')))) {
       fail(500, 'INVALID_SNAPSHOT', '房间保存的操作回执无效。');
     }
-    if ([7, 9].includes(data.schemaVersion) || data.schemaVersion === 8 && Object.hasOwn(data,'turnClock')
+    if ([7, 9, 36, 37, 38, 39].includes(data.schemaVersion) || data.schemaVersion === 8 && Object.hasOwn(data,'turnClock')
         && !(adapter.usesPresenceLifecycle && typeof adapter.gameClock === 'function')) {
       const clock = data.turnClock;
       const fields = ['version','durationMs','remainingMs','startedAt','deadlineAt','pausedAt','firstPlayerId','matchId','round','playerId'];
-      if (['playing','paused'].includes(data.phase) ? !clock || Object.keys(clock).length !== fields.length
+      if (['playing','paused'].includes(data.phase) && adapter.stageDurationMs?.(data) !== 0 ? !clock || Object.keys(clock).length !== fields.length
           || Object.keys(clock).some((key)=>!fields.includes(key)) || clock.version!==1
           || !Number.isSafeInteger(clock.durationMs) || clock.durationMs<=0 || clock.durationMs>24*60*60*1000
           || !Number.isFinite(clock.remainingMs) || clock.remainingMs<0 || clock.remainingMs>clock.durationMs

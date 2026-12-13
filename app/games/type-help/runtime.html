@@ -1,0 +1,144 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Type Help</title><body>
+<script>
+'use strict';
+// This document runs in an opaque iframe. Only its embedding page owns durable storage.
+if (parent !== window) {
+  const owner = new URL(document.URL).origin;
+  window.addEventListener('message', function receive(event) {
+    if (event.source !== parent || event.origin !== owner || event.data?.kind !== 'start' || !event.ports[0]) return;
+    window.removeEventListener('message', receive);
+    const port = event.ports[0];
+    function storage(area) {
+      // SugarCube checks Storage.hasOwnProperty(key) when resuming a turn.
+      class LocalStorageView {
+        get length() { return Object.keys(this).length; }
+        key(i) { return Object.keys(this)[i] ?? null; }
+        getItem(key) { return Object.hasOwn(this,key) ? this[key] : null; }
+        setItem(key, value) {
+          key = String(key);
+          value = String(value);
+          Object.defineProperty(this,key,{value,configurable:true,enumerable:true});
+          port.postMessage({area,key,value});
+        }
+        removeItem(key) {
+          key = String(key);
+          delete this[key];
+          port.postMessage({area,key,value:null});
+        }
+        clear() { for (const key of Object.keys(this)) this.removeItem(key); }
+      }
+      const view = new LocalStorageView();
+      for (const [key,value] of event.data[area]) {
+        Object.defineProperty(view,key,{value,configurable:true,enumerable:true});
+      }
+      return view;
+    }
+    for (const area of ['localStorage','sessionStorage']) {
+      Object.defineProperty(window, area, {value:storage(area)});
+    }
+    // The story renders its welcome through a Twine macro. Encode the nickname
+    // as literal characters so formatting in a player's name stays plain text.
+    const nickname = typeof event.data.nickname === 'string' ? event.data.nickname.trim() : '';
+    const literal = Array.from(nickname, char => '&#' + char.codePointAt(0) + ';').join('');
+    Object.defineProperty(window,'typeHelpDefaultUsername',{value:literal});
+    document.open();
+    document.write(event.data.book);
+    document.close();
+    const root = document.documentElement;
+    function editorFocus() {
+      const field = document.activeElement;
+      const editing = field?.matches('textarea,input[type=text],input[type=search]') || false;
+      root.classList.toggle('th-edit-entry', !!field?.closest('#th-list'));
+      port.postMessage({kind:'editor-focus',editing});
+    }
+    document.addEventListener('focusin', editorFocus);
+    document.addEventListener('focusout', () => queueMicrotask(editorFocus));
+    const syncIndicator = document.getElementById('th-sync');
+    const title = document.getElementById('th-title');
+    const narrow = matchMedia('(max-width: 360px)');
+    let offline = false;
+    function fitOfflineStatus() {
+      if (title) title.hidden = offline && narrow.matches;
+    }
+    narrow.addEventListener('change',fitOfflineStatus);
+    const saveAlert = document.getElementById('th-save-alert');
+    const saveDetail = document.getElementById('th-save-detail');
+    function hideSaveDetail() {
+      if (!saveDetail) return;
+      saveDetail.hidden = true;
+      saveAlert.setAttribute('aria-expanded','false');
+    }
+    if (saveAlert) {
+      saveAlert.onclick = () => {
+        saveDetail.hidden = !saveDetail.hidden;
+        saveAlert.setAttribute('aria-expanded',String(!saveDetail.hidden));
+      };
+      document.addEventListener('click',event => {
+        if (!saveAlert.contains(event.target) && !saveDetail.contains(event.target)) hideSaveDetail();
+      });
+      document.addEventListener('keydown',event => {
+        if (event.key === 'Escape' && !saveDetail.hidden) {
+          event.stopImmediatePropagation();
+          hideSaveDetail();
+          saveAlert.focus({preventScroll:true});
+        }
+      },true);
+    }
+    if (syncIndicator) {
+      const home = document.getElementById('th-home');
+      home.onclick = () => port.postMessage({kind:'return-to-lobby'});
+      home.hidden = false;
+      root.classList.add('th-hosted');
+      document.getElementById('th-tools').hidden = false;
+      document.getElementById('th-open').hidden = !document.body.classList.contains('th-ready');
+      port.postMessage({kind:'inline-status-ready',saveAlerts:!!saveAlert});
+    }
+    port.onmessage = ({data}) => {
+      if (data?.kind === 'save-status' && syncIndicator) {
+        const warning = !!data.text && data.routine === false;
+        offline = data.text === '离线 · 本机保存';
+        fitOfflineStatus();
+        syncIndicator.textContent = warning ? '' : data.text;
+        syncIndicator.hidden = warning || !data.text;
+        if (saveAlert) {
+          saveAlert.hidden = !warning;
+          saveDetail.textContent = warning ? data.text : '';
+          if (!warning) hideSaveDetail();
+        }
+        syncIndicator.toggleAttribute('data-pending', data.text === '正在同步…');
+        return;
+      }
+      if (data?.kind !== 'editor-viewport') return;
+      const {top,bottom,safe} = data;
+      if (safe) {
+        root.style.setProperty('--th-notch', safe[3]+'px');
+        root.style.setProperty('--th-left', safe[0]+'px');
+        root.style.setProperty('--th-right', safe[1]+'px');
+        root.style.setProperty('--th-home', bottom > 0 ? '0px' : safe[2]+'px');
+      }
+      // Mobile compositors can use different CSS-pixel scales on either
+      // side of an embedded document. Exchange fractions of the frame.
+      const covered = (top + bottom) * innerHeight > 1;
+      root.classList.toggle('th-keyboard',covered);
+      root.style.setProperty('--th-visible-top', (top*100)+'dvh');
+      root.style.setProperty('--th-covered-bottom', (bottom*100)+'dvh');
+      const field = document.activeElement;
+      const list = field?.closest('#th-list');
+      if (covered && list) {
+        const editor = field.getBoundingClientRect(), box = list.getBoundingClientRect();
+        if (editor.bottom > box.bottom) list.scrollTop += editor.bottom - box.bottom;
+        else if (editor.top < box.top) list.scrollTop -= box.top - editor.top;
+      }
+    };
+    editorFocus();
+    // WebKit cannot download the original FileSaver blob from an opaque frame.
+    // Use SugarCube's portable serialization and let the host own the file link.
+    const exportButton = document.getElementById('th-export');
+    if (exportButton) exportButton.onclick = () => {
+      const save = window.SugarCube.Save.serialize();
+      if (save) port.postMessage({kind:'portable-save',save});
+    };
+  });
+  parent.postMessage({kind:'type-help-ready'},owner);
+}
+</script></body></html>

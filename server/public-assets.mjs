@@ -28,3 +28,10 @@ export function publicAssetPaths(games = gamePresentations(), shared = platformA
   }
   return Object.freeze([...new Set(paths)].sort());
 }
+
+// The user's Twine file runs only inside this opaque, network-isolated frame.
+export function assetHeaders(filename, pageSecurity) {
+  return filename === 'games/type-help/runtime.html' ? {...pageSecurity,
+    'Content-Security-Policy': "sandbox allow-scripts allow-downloads; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+  } : pageSecurity;
+}

@@ -9,12 +9,34 @@
     <meta name="theme-color" content="#403334" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>最后一手 · 竞拍牌会</title>
-    <link rel="apple-touch-icon" href="./assets/mark-180.png" />
-    <link rel="icon" href="./assets/mark.svg" />
-    <link rel="manifest" href="./practice.webmanifest" />
-    <link rel="stylesheet" href="./style.css" />
+    <link rel="apple-touch-icon" href="../last-hand/assets/mark-180.png" />
+    <link rel="icon" href="../last-hand/assets/mark.svg" />
+    <link rel="manifest" href="../last-hand/practice.webmanifest" />
+    <link rel="stylesheet" id="tableSkin" href="../last-hand/style.css" />
+    <style>
+  #tableStart { position:fixed; inset:0; z-index:9999; display:grid; place-content:center;
+    justify-items:center; gap:12px; text-align:center; padding:12px; box-sizing:border-box;
+    overflow:auto; background:#30272f; color:#fff1d2; font:16px/1.45 system-ui,sans-serif; }
+  #tableStart strong { font-size:22px; color:#f8d598; }
+  #tableStart a { display:inline-block; margin:4px; padding:11px 18px; text-decoration:none;
+    font-weight:600; border-radius:7px; color:#fff1d2; background:#52434a; touch-action:manipulation; }
+  #tableStart a.retry { color:#35262a; background:#f6cf88; }
+  #tableStart span { grid-area:2 / 1; }
+  #tableStart .loading { animation:handLoading 4s steps(1,end); visibility:hidden; }
+  #tableStart.failed .loading { display:none; }
+  #tableStart:not(.failed) :is(nav,[role=status]) { animation:handSlow 4s steps(1,end); }
+  @keyframes handLoading { from { visibility:visible } to { visibility:hidden } }
+  @keyframes handSlow { from { visibility:hidden } to { visibility:visible } }
+  #tableStart ~ #tableViewport { visibility:hidden; }
+</style>
   </head>
   <body>
+    <section id="tableStart">
+    <strong>最后一手</strong>
+    <span class="loading">正在打开牌桌…</span>
+    <span role="status">连接较慢，可以重试。</span>
+    <nav><a class="retry" href="">重试</a><a href="../../">回大厅</a></nav>
+  </section>
     <div id="tableViewport">
     <main id="world" data-screen="home">
       <canvas id="arena" aria-label="六席立体竞技场"></canvas>
@@ -75,6 +97,6 @@
       </header>
       <div id="sheetBody"></div>
     </dialog>
-    <script type="module" src="./main.mjs"></script>
+    <script type="module" src="../last-hand/launch.mjs"></script>
   </body>
 </html>

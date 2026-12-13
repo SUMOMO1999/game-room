@@ -1,5 +1,8 @@
+import { onlyPeerReadinessChanged } from '../../room-client.mjs';
+import { expansionOrder } from './expansion-view.mjs';
+import { lockedCard, rankLimit } from './rules/expansion.mjs';
 import { defaults, settings } from './rules/match.mjs';
-import { items, cast, itemDescription, battleToolFor, activeAims } from './rules/catalog.mjs';
+import { items, cast, cardName, itemDescription, battleToolFor, activeAims } from './rules/catalog.mjs';
 import { itemExample } from './item-examples.mjs';
 import { itemHint } from './display-copy.mjs';
 import { pressureRule } from './rules/auction-pressure.mjs';
@@ -23,7 +26,7 @@ import {
   unique,
   gem,
 } from './widgets.mjs';
-import { foyer, setup, friends, waiting, lengthControls, healthControl } from './foyer.mjs';
+import { foyer, setup, friends, waiting, waitingControls, updateSeatChoices, lengthControls } from './foyer.mjs';
 import { timeControls, readTimers, togglePracticeLimit } from './timing.mjs';
 import { book, closeBook, toggleBook, restoreBook, syncBook, auctionBill, battleBill } from './book.mjs';
 import {
@@ -357,6 +360,7 @@ function clock() {
   const cue = syncAward(v, playback, !room && el('motion').checked);
   if (cue) {
     const key = v.matchId + '/' + v.epoch;
+    if (key !== lastAuctionKey || cue !== lastAuctionCue) syncBook(v);
     if (key === lastAuctionKey && cue !== lastAuctionCue && !document.hidden) {
       const sound = cue.startsWith('roll-') ? 'roll' : cue.startsWith('land-') ? 'placement' :
         { compare: 'flip', winner: 'placement', collect: 'draw' }[cue];
@@ -443,7 +447,23 @@ function receive(next) {
     if (reset && v.phase === 'auction') dealMarket(v, el('motion').checked, tableNow());
   } else clock();
 }
+function renderWaiting(previous, r) {
+  const home = el('home'), html = waiting(r);
+  if (onlyPeerReadinessChanged(previous, r) && home.querySelector('[data-act=ready]')) {
+    // Keep the button and its ancestors mounted throughout a touch or mouse click.
+    const next = document.createElement('template');
+    next.innerHTML = html;
+    home.querySelector('.waitingSeats').replaceChildren(...next.content.querySelector('.waitingSeats').childNodes);
+    const start = home.querySelector('[data-act=startRoom]');
+    if (start) start.disabled = next.content.querySelector('[data-act=startRoom]').disabled;
+    home._last = html;
+    return;
+  }
+  if (previous?.phase === 'waiting' && previous.revision !== r.revision) delete home._last;
+  setEntry(html);
+}
 function acceptRoom(r) {
+  const previous = room;
   if (room?.roomCode !== r.roomCode || room?.matchId !== r.matchId) serverOffset = null;
   if (Number.isFinite(r.serverTime)) {
     // A buffered event cannot turn the animation clock backwards. The largest
@@ -453,6 +473,11 @@ function acceptRoom(r) {
   }
   if (r.game?.seq !== room?.game?.seq || r.game?.epoch !== room?.game?.epoch)
     nextRoomProbeAt = performance.now() + roomProbeInterval;
+  const editor = el('sheet').open && el('roomTimers');
+  if (editor) {
+    if (r.phase !== 'waiting' || r.hostId !== r.selfId || room?.roomCode !== r.roomCode) el('sheet').close();
+    else updateSeatChoices(editor, r.players.length);
+  }
   room = r;
   mode = 'online';
   updateTools();
@@ -472,7 +497,7 @@ function acceptRoom(r) {
     );
     return;
   }
-  setEntry(waiting(r));
+  renderWaiting(previous, r);
 }
 function sit(r) {
   connection?.close();
@@ -518,9 +543,24 @@ async function send(m) {
 function selection() {
   if (!v?.own || !v.actors.includes(v.self)) throw Error('请等桌面提示轮到你');
 }
+// Evaluate only the player's current cards and the face-up market, on request.
+function marketRoutes(view) {
+  const seat=view.own, effects=battleRelics(seat);
+  const score=hand=>bestSelection(hand,effects,seat.vow,seat.guard,view.scoringVersion,view.scoreOnly,{...seat,hand});
+  const current=score(seat.hand);
+  const routes=view.market.map(card=>({card,result:score([...seat.hand,card])}))
+    .filter(({card,result})=>result.counted.includes(card.id) && result.points>current.points)
+    .sort((a,b)=>b.result.points-a.result.points);
+  const first=routes[0];
+  if (!first) return '<p class="marketAdvice">这批明牌还不能提高当前手分。</p>';
+  const second=routes.find(x=>x.result.type!==first.result.type);
+  return '<section class="marketAdvice"><b>第 '+view.batch+' 批 · 拿到后可成</b>'+
+    [first,second].filter(Boolean).map(({card,result})=>'<p>'+esc(cardName(card))+' → '+esc(result.label)+'　'+
+      result.points.toLocaleString('zh-CN')+' 分</p>').join('')+'</section>';
+}
 function itemInfo(id, target) {
   const x = items[id], example = itemExample(id,v?.scoringVersion);
-  const type = x.aim==='receive' ? '领了立即到账' :
+  const type = x.expansionChoice ? (x.recipe ? '技能 · 成牌时自动生效' : x.kind==='tool' ? '道具 · 用完消耗' : '技能') : x.aim==='receive' ? '领了立即到账' :
     x.kind==='tool' ? (x.aim==='auction' ? '竞拍时用' : x.aim==='growth' ? '选奖励时用' : '组牌时用')+' · 用完消耗' :
     x.marketAction ? '技能 · 竞拍时用' : x.id==='ledger' ? '竞拍记账 · 领奖时用' :
     activeAims.has(x.aim) ? '技能 · 组牌时用' : '技能 · 自动生效';
@@ -548,6 +588,11 @@ async function use(id, target) {
     return;
   }
   closeDetail();
+  if (items[id].expansionChoice) {
+    d.item=null;
+    d.expansion={key:items[id].key,silver:items[id].key==='publicBid'?1:0};
+    return;
+  }
   if (id === 'lantern') {
     await send({ type: 'light' });
     return;
@@ -595,13 +640,17 @@ async function myCard(id) {
     if (['one', 'defend'].includes(aim)) await effect();
     return;
   }
+  if (lockedCard(v.own,id)) {
+    notify('这张牌本手只能作备牌');
+    return;
+  }
   if (id === v.own.guard) {
     notify('这张牌已扣作防守');
     return;
   }
   if (d.main.includes(id)) d.main = d.main.filter((x) => x !== id);
-  else if (d.main.length < 5) d.main.push(id);
-  else notify('主手最多五张，先点一张收回');
+  else if (d.main.length < rankLimit(v.own)) d.main.push(id);
+  else notify('主手最多 '+rankLimit(v.own)+' 张，先点一张收回');
 }
 function confirmAction(title, message, label, action) {
   confirmation = { code: room?.roomCode, match: room?.matchId, phase: room?.phase, role: room?.selfRole,
@@ -627,6 +676,10 @@ async function perform(act, val = '', target = null) {
       startSetup(false);
       return;
     case 'friends':
+      if (!atLiveTable) {
+        location.assign(new URL('../../last-hand.html?play=join', import.meta.url).href);
+        return;
+      }
       await showFriends();
       return;
     case 'setupRoom':
@@ -679,19 +732,29 @@ async function perform(act, val = '', target = null) {
       sit((await request('', { name: nick, settings: cfg, requestId: unique() })).view);
       return;
     case 'editTimers':
-      if (room?.phase === 'waiting' && room.selfId === room.hostId)
-        dialog('调整本桌赛程', '<form class="setup" id="roomTimers">' + lengthControls(room.tableOptions) +
-          healthControl(room.tableOptions) + timeControls(room.tableOptions, true) +
-          '</form>' + button('保存赛程', 'saveTimers', '', 'gold sheetAction'));
+      if (room?.phase === 'waiting' && room.selfId === room.hostId) {
+        dialog('牌桌设置', waitingControls(room.tableOptions));
+        const form = el('roomTimers');
+        const syncSeats = () => updateSeatChoices(form, room.players.length);
+        form.elements.seats.addEventListener('change', syncSeats);
+        form.addEventListener('submit', e => { e.preventDefault(); form.nextElementSibling.querySelector('[data-act=saveTimers]').click(); });
+        syncSeats();
+      }
       return;
     case 'saveTimers': {
-      if (room?.phase !== 'waiting' || room.selfId !== room.hostId) throw Error('开局前由房主调整时长');
-      const timers = readTimers(el('roomTimers'));
+      if (room?.phase !== 'waiting' || room.selfId !== room.hostId) throw Error('开局前由房主修改牌桌设置');
+      const form = el('roomTimers');
+      updateSeatChoices(form, room.players.length);
+      const timers = readTimers(form);
       if (!timers) return;
-      const sections = Number(el('roomTimers').elements.sections.value);
-      const health = Number(el('roomTimers').elements.health.value);
-      await connection.action('configure', { tableOptions: settings({ ...room.tableOptions, ...timers, sections, health }, room.tableOptions.health) });
-      cfg = { ...cfg, ...timers, sections, health };
+      const edits = { ...timers, seats: Number(form.elements.seats.value),
+        sections: Number(form.elements.sections.value), health: Number(form.elements.health.value) };
+      if (Object.keys(edits).every(key => edits[key] === room.tableOptions[key])) {
+        el('sheet').close();
+        return;
+      }
+      await connection.action('configure', { tableOptions: settings({ ...room.tableOptions, ...edits }, room.tableOptions.health) });
+      cfg = { ...cfg, ...edits };
       savePrefs();
       el('sheet').close();
       return;
@@ -825,12 +888,13 @@ async function perform(act, val = '', target = null) {
       el('sheet').close();
       return;
     case 'invite': {
-      const url = new URL(location.href);
+      // Friends enter through the lobby launcher, outside old practice caches.
+      const url = new URL('../../last-hand.html', import.meta.url);
       if (['localhost', '127.0.0.1'].includes(url.hostname)) {
         info ??= await request();
         if (info.lanHost) url.host = info.lanHost;
       }
-      url.search = '?room=' + room.roomCode;
+      url.search = '?code=' + room.roomCode;
       showDetail(target,
         '邀请入席',
         '<p>朋友打开邀请链接，或输入桌号 <b>' +
@@ -916,6 +980,57 @@ async function perform(act, val = '', target = null) {
       );
       return;
     }
+    case 'expandOpen':
+      selection();
+      if (v.choices?.some(choice=>choice.key===val)) d.expansion={key:val,silver:val==='publicBid'?1:0};
+      break;
+    case 'expandCancel':
+      d.expansion=null;
+      break;
+    case 'expandDismiss':
+      d.dismissedSpy=true;
+      break;
+    case 'expandCard':
+      d.expansion={...(d.expansion || {key:'discardStart'}),card:val,second:null};
+      break;
+    case 'expandSecond':
+      if (d.expansion) {
+        d.expansion.second=val;
+        if (v.silverLots?.includes(val)) d.expansion.gold=0;
+      }
+      break;
+    case 'expandTarget':
+      if (d.expansion) Object.assign(d.expansion,{target:val,skill:null});
+      break;
+    case 'expandSkill':
+      if (d.expansion) d.expansion.skill=val;
+      break;
+    case 'expandRank':
+      if (d.expansion) d.expansion.rank=Number(val);
+      break;
+    case 'expandPrice': {
+      if (!d.expansion) break;
+      const key=val.startsWith('silver')?'silver':'gold';
+      const max=key==='silver' ? v.own.silver+v.own.bank : v.own.gold;
+      d.expansion[key]=Math.max(0,Math.min(max,(d.expansion[key]||0)+(val.endsWith('+')?1:-1)));
+      break;
+    }
+    case 'expandSkip':
+      selection();
+      await send({type:'choiceSkill',key:'skip'});
+      d.expansion=null;
+      break;
+    case 'expandConfirm': {
+      selection();
+      const move=expansionOrder(v,d);
+      if (!move) break;
+      const choiceKey=d.expansion.key;
+      if (choiceKey==='spyCard') d.dismissedSpy=false;
+      await send(move);
+      d.expansion=null;
+      audio.play(move.type==='seal' ? 'commit' : 'placement');
+      break;
+    }
     case 'selectLoot':
       selection();
       d.loot = val;
@@ -959,6 +1074,7 @@ async function perform(act, val = '', target = null) {
         if(d.item==='guild-backupBid' && d.card && val!==d.card) d.fallback=val;
         else if(d.item==='guild-backupBid' && val===d.card) {d.card=null;d.fallback=null;}
         else d.card=val;
+        if (v.silverLots?.includes(val)) d.gold=0;
         audio.play('select');
       } else if (v.phase === 'award') auctionBill(v, target);
       break;
@@ -1073,7 +1189,7 @@ async function perform(act, val = '', target = null) {
       if (!v.own || !['tools', 'relics'].includes(val)) return;
       showDetail(target,
         val === 'tools' ? '我的道具' : '我的技能',
-        v.own[val].length
+        (val==='relics' && v.phase==='auction' && v.itemPoolVersion>=8 ? marketRoutes(v) : '') + (v.own[val].length
           ? [...new Set(v.own[val])].map(id => {
               const count = v.own[val].filter(key => key === id).length;
               return '<div class="itemLine">' + gem(id) + '<div>' +
@@ -1082,7 +1198,7 @@ async function perform(act, val = '', target = null) {
                 '</p><small>' + esc(effectStatus(id, v)) + '</small>' +
                 (effectReady(id, v) ? button('使用', 'item', id) : '') + '</div></div>';
             }).join('')
-          : '<p>' + (val === 'relics' ? v.chapterVersion >= 2 ? '每章第一、第三战后，从三件遗物中选一项技能。' : '进入下一章时可选取遗物。' : '共享选物时可领取道具。') + '</p>',
+          : '<p>' + (val === 'relics' ? v.chapterVersion >= 2 ? '每章第一、第三战后，从三件遗物中选一项技能。' : '进入下一章时可选取遗物。' : '共享选物时可领取道具。') + '</p>'),
       );
       return;
     case 'inspectBoosts':
@@ -1249,8 +1365,8 @@ window.addEventListener('pageshow', () => {
 });
 const bootQuery = new URL(location.href).searchParams;
 const initialCode = bootQuery.get('room');
-const onlineEntry = /^\d{6}$/.test(initialCode || '') || bootQuery.get('play') === 'friends';
-if (!onlineEntry && window.isSecureContext && 'serviceWorker' in navigator) {
+const atLiveTable = location.pathname === new URL('../last-hand-live/index.html', import.meta.url).pathname;
+if (!atLiveTable && window.isSecureContext && 'serviceWorker' in navigator) {
   const cachePractice = () =>
     fetch('./offline-list.json', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
@@ -1267,20 +1383,30 @@ document.addEventListener('last-hand-seat-ended', () => {
   void home();
   notify('席位连接已结束，可从朋友同桌重新进入。');
 });
-await home();
-restoreBook(v);
-initScene();
-if (/^\d{6}$/.test(initialCode || '')) {
-  try {
-    await loadAccount();
-    sit(await request('/' + initialCode));
-  } catch {
-    await showFriends(initialCode);
+// Keep the full return address while the first read is in flight. A failed
+// connection must not act like an empty practice table or a new seat.
+async function enterOnline() {
+  if (/^\d{6}$/.test(initialCode || '')) {
+    const account = await loadAccount();
+    if (account.authenticated) {
+      try {
+        const first = await request('/' + initialCode);
+        sit(first);
+        return;
+      } catch (error) {
+        if (![401, 403, 404].includes(error.status)) throw error;
+      }
+    }
+    return showFriends(initialCode);
   }
+  if (bootQuery.get('play') === 'friends' && (await loadAccount()).authenticated) {
+    startSetup(true);
+    return;
+  }
+  await showFriends();
 }
 
-if (!initialCode && bootQuery.get('play') === 'friends') {
-  const account = await loadAccount().catch(() => null);
-  if (account?.authenticated) startSetup(true);
-  else await showFriends().catch(e => notify(e.message));
-}
+if (atLiveTable) await enterOnline();
+else await home();
+restoreBook(v);
+initScene();
