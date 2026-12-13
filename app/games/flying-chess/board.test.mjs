@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { BOARD_VERSION, ART_VERSION, SIDES, RING_CELLS, HOME_CELLS,
   LAUNCH_CELLS, HANGAR_CELLS, boardPosition, ringIndex } from './board.mjs';
-import { boardSvg, dieSvg } from './art.mjs';
+import { boardSvg, dieRotation, flyingDieMarkup } from './art.mjs';
 
 const sample = readFileSync(new URL('../../../docs/assets/samples/flying-chess-step0.svg', import.meta.url), 'utf8');
 const plane = (side, number, progress) => ({ id: `${side}-${number}`, side, number, progress });
@@ -132,13 +132,17 @@ test('art rejects duplicate identity, missing numbers and mismatched route origi
   assert.throws(() => boardSvg({ legalIds: 'red-1' }), TypeError);
 });
 
-test('six dice faces preserve exact pip counts and a visible numeric fallback', () => {
+test('six die faces have distinct orientations and invert exactly to the saved value', () => {
+  const faces = [...flyingDieMarkup.matchAll(/data-face="(\d)" style="transform:rotateZ\(0deg\) rotateX\(([-\d]+)deg\) rotateY\(([-\d]+)deg\)[^"]+">([^]*?)<\/span>/g)];
+  assert.equal(faces.length, 6);
   for (let value = 1; value <= 6; value += 1) {
-    const svg = dieSvg(value);
-    assert.equal((svg.match(/data-pip="true"/g) || []).length, value);
-    assert.match(svg, new RegExp(`aria-label="骰子${value}点"`));
-    assert.match(svg, new RegExp(`>${value}点<\\/text>`));
-    assert.doesNotMatch(svg, /<image|href=|url\(/);
+    const [, face, x, y, pips] = faces[value - 1];
+    assert.equal(Number(face), value);
+    assert.equal((pips.match(/class="flying-die-pip"/g) || []).length, value);
+    assert.equal(dieRotation(value), `rotateZ(0deg) rotateX(${-Number(x)}deg) rotateY(${-Number(y)}deg)`);
+    assert.equal(dieRotation(value, { xTurns: 1, yTurns: 1 }),
+      `rotateZ(0deg) rotateX(${360 - Number(x)}deg) rotateY(${360 - Number(y)}deg)`);
   }
-  for (const value of [0, 7, -1, 2.5, '6', null, NaN]) assert.throws(() => dieSvg(value), RangeError);
+  assert.equal(new Set(faces.map(face => `${face[2]},${face[3]}`)).size, 6);
+  for (const value of [0, 7, -1, 2.5, '6', null, NaN]) assert.throws(() => dieRotation(value), RangeError);
 });

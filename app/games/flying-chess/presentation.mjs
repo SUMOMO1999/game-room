@@ -20,6 +20,16 @@ function positionLabel(plane) {
   catch { return '位置暂不可用'; }
 }
 
+function routeSummary(route) {
+  if (!Array.isArray(route?.segments)) return '';
+  const steps = route.segments.map(segment => ({
+    launch: '起飞', walk: `走 ${segment.steps.length} 格`, jump: '同色跳 4 格',
+    fly: '走捷径', bounce: `反弹 ${segment.steps.length} 格`,
+  })[segment.kind]).filter(Boolean).join(' → ');
+  const captured = list(route.capturedIds).length;
+  return [steps, route.finished ? '归航' : '', captured ? `击退 ${captured} 架` : ''].filter(Boolean).join(' · ');
+}
+
 function publicLastAction(view) {
   const action = view?.game?.lastAction;
   if (!action) return '';
@@ -86,19 +96,24 @@ export function flyingModel(view, { selectedId = null, busy = false, pending = f
     : phase === 'paused' ? '恢复后接着当前阶段，不重新掷骰。'
       : ['finished', 'aborted'].includes(phase) ? resultText(view)
         : !game ? '正在读取已保存的对局。'
-          : view?.selfRole === 'spectator' ? `观战中 · ${game.stage === 'await-move' ? '等待当前玩家选机' : '等待当前玩家掷骰'}`
-            : !ownTurn ? game.stage === 'await-move' ? '等待对方选择飞机并确认。' : '等待对方掷骰。'
-              : game.stage === 'await-roll' ? game.lastAction?.outcome === 'six-again' ? '六点奖励，继续掷骰。' : '掷一次骰子，再选择一架飞机。'
-                : visibleSelection ? '路线仅为预览，确认后才会移动。' : '骰面已保存，请选择一架可行动的飞机。';
+          : view?.selfRole === 'spectator' ? `观战 · ${game.stage === 'await-move' ? '选机中' : '等待掷骰'}`
+            : !ownTurn ? game.stage === 'await-move' ? '等对方选机' : '等对方掷骰'
+              : game.stage === 'await-roll' ? game.lastAction?.outcome === 'six-again' ? '六点奖励 · 再掷一次' : '轮到你掷骰'
+                : visibleSelection ? '路线预览' : '选一架飞机';
   if (busy) stageText = game?.stage === 'await-move' ? '正在提交移动，等待正式结果。' : '正在保存骰面，等待正式结果。';
   if (pending) stageText = '这次操作的结果尚未确认，正在核对。请勿重新掷骰或重复走子。';
   const die = currentDie || (validDie(game?.lastAction?.die) ? game.lastAction.die : null);
   const feedback = pending ? '先核对原操作；必要时用原请求重试。退出房间仍可使用。'
     : route?.description || publicLastAction(view) || (view?.selfRole === 'spectator' ? '你可以查看棋盘和聊天，不能替玩家行动。'
       : phase === 'waiting' ? '六点起飞、六点再掷；精确归航，首位四架完成者胜。' : '选择列表保留每架飞机的固定序号，同格飞机也可逐架选择。');
+  const last = game?.lastAction;
+  const brief = route ? routeSummary(route)
+    : last?.type === 'move' ? routeSummary(last.route)
+      : last?.outcome === 'no-move' ? '无机可动 · 已换手'
+        : last?.type === 'timeout' ? '回合超时 · 已换手' : '';
   return { phase, canRoll: Boolean(canRoll), canChoose: Boolean(canChoose && legalRoutes.size),
     canConfirm: Boolean(interaction && route), selectedId: visibleSelection, route, planesToChoose,
-    die, dieIsCurrent: currentDie !== null, stageText, feedback, resultText: resultText(view), turnText,
+    die, dieIsCurrent: currentDie !== null, stageText, brief, feedback, resultText: resultText(view), turnText,
     selfSide, ownTurn, turnToSelf, observer: view?.selfRole === 'spectator', paused: phase === 'paused',
     legalIds: [...legalRoutes.keys()], lastMoveId: game?.lastAction?.type === 'move' ? game.lastAction.route?.planeId || null : null,
     lastActionText: publicLastAction(view), round: game?.round ?? null, rollId: game?.rollId ?? null,
